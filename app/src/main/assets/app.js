@@ -14,6 +14,9 @@ var R = {
   BATT_DEAD: 10,
   BATT_DEAD_STALE: 7200,
   DRIVE_KMH: 25,
+  FLY_KMH: 350,        // faster than any train: a plane
+  FLY_HIGH_KMH: 150,   // or fast and well above the ground
+  FLY_ALT_M: 2000,
   STOP_KMH: 5,
   TRIP_END_S: 300,
   TRIP_MIN_M: 300,
@@ -64,6 +67,9 @@ var ICONS = {
   chev: '<path d="M9 5l7 7-7 7"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  pause: '<path d="M9 6v12M15 6v12"/>',
+  walk: '<circle cx="13.5" cy="4.5" r="1.8"/><path d="M9.5 21l2.2-6.5 2.8 2.7V21M8 12.5l2.2-4.2 3.8.9 1.8 2.8 2.2 1M11.7 14.5l-.9-4"/>',
+  plane: '<path d="M10.5 4.5a1.5 1.5 0 0 1 3 0V9l7.5 4.5v2l-7.5-2.3V18l2 1.6V21L12 20l-3.5 1v-1.4l2-1.6v-4.8L3 15.5v-2L10.5 9z"/>',
   car: '<path d="M5 16v2.5M19 16v2.5M4 16h16v-4l-2-5H6l-2 5z"/><path d="M7.5 13h.01M16.5 13h.01"/>',
   userplus: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M19 8v6M16 11h6"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
@@ -352,7 +358,8 @@ function syncMe(t) {
     var m = me(c); if (!m) return;
     m.sharing = S.sharing; m.battery = S.phoneBattery; m.charging = S.phoneCharging;
     if (g) { m.lat = g.lat; m.lon = g.lon; m.speed = Math.max(0, g.speed); if (S.sharing) { m.shownLat = g.lat; m.shownLon = g.lon; m.lastSeen = g.time; } }
-    m.mode = S.myTrip && myKmh() >= R.DRIVE_KMH ? 'drive' : (myKmh() >= 2 ? 'walk' : 'stay');
+    var v = myKmh(), alt = g && g.alt != null ? g.alt : 0;
+    m.mode = v >= R.FLY_KMH || (v >= R.FLY_HIGH_KMH && alt >= R.FLY_ALT_M) ? 'fly' : S.myTrip && v >= R.DRIVE_KMH ? 'drive' : (v >= 2 ? 'walk' : 'stay');
   });
 }
 function bookkeep(m, c, t) {
@@ -814,6 +821,43 @@ function drawPlace(p, highlight, occupied) {
 }
 function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 /** A person: face centered on their spot, a soft halo around it and their name under it. */
+/** What the bubble next to a pin says: how long they've stayed, or how they're moving. */
+function pinStatus(m) {
+  var t = now();
+  if (!m.sharing) return { icon: 'pause', label: '', value: T('pausedShort') };
+  if (m.isMe && !S.gps) return null;
+  var kmh = m.isMe ? myKmh() : m.speed * 3.6;
+  if (m.mode === 'fly') return { icon: 'plane', label: T('flyingLbl'), value: fmtSpeed(kmh) };
+  if (m.mode === 'drive') return { icon: 'car', label: T('drivingLbl'), value: fmtSpeed(kmh) };
+  if (m.mode === 'walk') return { icon: 'walk', label: '', value: T(kmh >= 10 ? 'movingLbl' : 'walkingLbl') };
+  var st = m.stops[m.stops.length - 1], from = st && st.end == null ? st.start : m.since;
+  return { icon: 'pin', label: T('stayedFor'), value: dur(Math.max(60, t - from)) };
+}
+var iconImgs = {};
+function iconImg(name, color) {
+  var k = name + color, im = iconImgs[k];
+  if (!im) {
+    im = iconImgs[k] = new Image(); im.onload = function () { map.dirty = true; };
+    im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="' + color +
+      '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>');
+  }
+  return im.complete && im.naturalWidth ? im : null;
+}
+function drawStatus(x, top, st) {
+  var two = !!st.label, h = two ? 38 : 26, ink = isDark ? '#E8EEEB' : '#17212B', dim = isDark ? '#94A29C' : '#6B7680';
+  ctx.font = '700 12.5px Pretendard, sans-serif'; var w = ctx.measureText(st.value).width;
+  if (two) { ctx.font = '500 11px Pretendard, sans-serif'; w = Math.max(w, ctx.measureText(st.label).width); }
+  w += 38;
+  ctx.save(); roundRect(x, top, w, h, h / 2 > 13 ? 13 : h / 2); ctx.fillStyle = isDark ? '#22302B' : '#fff';
+  ctx.shadowColor = 'rgba(0,0,0,.18)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2; ctx.fill(); ctx.restore();
+  var ic = iconImg(st.icon, isDark ? '#3BB58F' : '#1F8A6B'); if (ic) ctx.drawImage(ic, x + 9, top + h / 2 - 8, 16, 16);
+  ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  if (two) {
+    ctx.font = '500 11px Pretendard, sans-serif'; ctx.fillStyle = dim; ctx.fillText(st.label, x + 30, top + 12);
+    ctx.font = '700 12.5px Pretendard, sans-serif'; ctx.fillStyle = ink; ctx.fillText(st.value, x + 30, top + 26);
+  } else { ctx.font = '700 12.5px Pretendard, sans-serif'; ctx.fillStyle = ink; ctx.fillText(st.value, x + 30, top + h / 2 + 0.5); }
+  ctx.textAlign = 'center';
+}
 /** A person: a photo pin (face in a white bubble pointing at their spot), their name above it. */
 var PIN = { r: 27, rSel: 31, gap: 13 };
 function pinCenter(y, selected) { var r = selected ? PIN.rSel : PIN.r; return y - r - 3.5 - PIN.gap; }
@@ -834,17 +878,7 @@ function drawAvatar(x, y, m, selected) {
   if (pic) { ctx.save(); ctx.beginPath(); ctx.arc(x, cy, r, 0, Math.PI * 2); ctx.clip(); ctx.drawImage(pic, x - r, cy - r, r * 2, r * 2); ctx.restore(); }
   else { ctx.fillStyle = '#fff'; ctx.font = '700 ' + Math.round(r * 0.85) + 'px Pretendard, sans-serif'; ctx.fillText(initial(m), x, cy + 1); }
   if (selected) { ctx.beginPath(); ctx.arc(x, cy, R + 1.5, 0, Math.PI * 2); ctx.lineWidth = 2.5; ctx.strokeStyle = accentRgb(1); ctx.stroke(); }
-  // name above
-  var name = dispName(m); ctx.font = '700 12px Pretendard, sans-serif';
-  var tw = ctx.measureText(name).width + 16, ty = cy - R - 26;
-  roundRect(x - tw / 2, ty, tw, 21, 10.5); ctx.fillStyle = isDark ? '#22302B' : '#fff'; ctx.shadowColor = 'rgba(0,0,0,.15)'; ctx.shadowBlur = 4; ctx.fill(); ctx.shadowBlur = 0;
-  ctx.fillStyle = isDark ? '#E8EEEB' : '#17212B'; ctx.fillText(name, x, ty + 11);
-  if (m.mode === 'drive') {
-    var kmh = m.isMe ? myKmh() : m.speed * 3.6, label = units() === 'mi' ? Math.round(kmh / 1.609) : Math.round(kmh);
-    ctx.beginPath(); ctx.arc(x + R * 0.78, cy - R * 0.7, 11, 0, Math.PI * 2); ctx.fillStyle = '#17212B'; ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 10px sans-serif'; ctx.fillText(String(label), x + R * 0.78, cy - R * 0.7 + 0.5);
-  }
-  if (!m.sharing) { ctx.beginPath(); ctx.arc(x - R * 0.78, cy - R * 0.7, 10, 0, Math.PI * 2); ctx.fillStyle = '#6B7680'; ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.fillText('Ⅱ', x - R * 0.78, cy - R * 0.7 + 0.5); }
+  var st = pinStatus(m); if (st) drawStatus(x + R * 0.55, cy - R - 10, st);
   return [x, cy];
 }function drawTrail(m) {
   if (!m.history || m.history.length < 2) return;
@@ -1015,71 +1049,12 @@ function kakaoSync() {
 
 // people, places, circles and the trail as Kakao objects (they move with the map natively)
 function avatarHtml(m, selected, dx) {
-  var kmh = m.isMe ? myKmh() : m.speed * 3.6, spd = units() === 'mi' ? Math.round(kmh / 1.609) : Math.round(kmh), p = photoOf(m);
+  var p = photoOf(m), st = pinStatus(m);
   return '<div class="k-av' + (selected ? ' sel' : '') + '" style="--c:' + m.color + ';transform:translateX(' + dx + 'px)">' +
-    '<div class="nm">' + esc(dispName(m)) + '</div>' +
     '<div class="bubble">' + (p ? '<div class="face" style="background-image:url(' + p + ')"></div>' : '<div class="face">' + esc(initial(m)) + '</div>') +
-    (m.mode === 'drive' ? '<div class="spd">' + spd + '</div>' : '') + (!m.sharing ? '<div class="paused">Ⅱ</div>' : '') + '</div>' +
-    '<div class="tip"></div><div class="dot"></div></div>';
-}function kakaoOverlays() {
-  var c = circle(), seen = {};
-  // people
-  c.members.forEach(function (m) {
-    var sel = m.id === ui.selected, html = avatarHtml(m, sel, spread(c, m)), o = kk.avatars[m.id];
-    seen[m.id] = 1;
-    if (!o || o.html !== html) {
-      if (o) o.ov.setMap(null);
-      var el = document.createElement('div'); el.innerHTML = html; var node = el.firstChild;
-      node.addEventListener('click', function (e) { e.stopPropagation(); selectMember(m.id); });
-      o = kk.avatars[m.id] = { html: html, ov: new kakao.maps.CustomOverlay({ content: node, xAnchor: 0.5, yAnchor: 1, zIndex: sel ? 30 : 20, clickable: true }), at: null };
-      o.ov.setMap(kk.map);
-    }
-    if (!o.at || o.at[0] !== m.shownLat || o.at[1] !== m.shownLon) { o.at = [m.shownLat, m.shownLon]; o.ov.setPosition(new kakao.maps.LatLng(m.shownLat, m.shownLon)); }
-  });
-  Object.keys(kk.avatars).forEach(function (id) { if (!seen[id]) { kk.avatars[id].ov.setMap(null); delete kk.avatars[id]; } });
-  // place markers
-  var occ = function (p) { return c.members.some(function (m) { return m.atPlace === p.id; }); };
-  var list = c.places.filter(function (p) { return !(map.draft && map.draft.id === p.id); }).map(function (p) { return { id: p.id, lat: p.lat, lon: p.lon, name: p.name, kind: p.kind, hide: occ(p) }; });
-  if (map.draft) list.push({ id: 'draft', lat: map.draft.lat, lon: map.draft.lon, name: map.draft.name || T('newPlace'), kind: map.draft.kind, hide: false });
-  var ps = JSON.stringify(list);
-  if (ps !== kk.placeSig) {
-    kk.placeSig = ps; kk.places.forEach(function (o) { o.setMap(null); }); kk.places = [];
-    list.forEach(function (p) {
-      if (p.hide) return;
-      var el = document.createElement('div'); el.className = 'k-place' + (p.id === 'draft' ? ' draft' : '');
-      el.innerHTML = '<div class="ic">' + kindOf(p.kind)[2] + '</div><div class="nm">' + esc(p.name) + '</div>';
-      if (p.id !== 'draft') el.addEventListener('click', function (e) { e.stopPropagation(); var pl = placeById(circle(), p.id); if (pl) openPlaceForm(pl); });
-      var ov = new kakao.maps.CustomOverlay({ content: el, position: new kakao.maps.LatLng(p.lat, p.lon), xAnchor: 0.5, yAnchor: 0.22, zIndex: 10, clickable: true });
-      ov.setMap(kk.map); kk.places.push(ov);
-    });
-  }
-  // place radius + my GPS accuracy (sage green: places 10 %/70 %, GPS 8 %/25 %)
-  var g = S.gps, mine = me(c), acc = isDark ? '#3BB58F' : '#1F8A6B';
-  var rings = list.map(function (p) { var pl = p.id === 'draft' ? map.draft : placeById(c, p.id); return [p.lat, p.lon, Math.max(pl.radius, R.MIN_MATCH_RADIUS), p.id === 'draft' ? 'draft' : 'place']; });
-  if (mine && g && g.acc > 15) rings.push([mine.lat, mine.lon, g.acc, 'gps']);
-  var cs = JSON.stringify(rings);
-  if (cs !== kk.circleSig) {
-    kk.circleSig = cs; kk.circles.forEach(function (o) { o.setMap(null); }); kk.circles = [];
-    rings.forEach(function (r) {
-      var gps = r[3] === 'gps', draft = r[3] === 'draft';
-      var ci = new kakao.maps.Circle({ center: new kakao.maps.LatLng(r[0], r[1]), radius: r[2], strokeWeight: draft ? 2.5 : gps ? 1 : 1.5, strokeColor: acc,
-        strokeOpacity: gps ? 0.25 : 0.7, strokeStyle: 'solid', fillColor: acc, fillOpacity: gps ? 0.08 : draft ? 0.2 : 0.1, zIndex: 1 });
-      ci.setMap(kk.map); kk.circles.push(ci);
-    });
-  }
-  // trail of the selected person
-  var sel = ui.selected && memberById(c, ui.selected);
-  var ts = sel && map.trail ? sel.id + ':' + sel.history.length + ':' + sel.shownLat + ',' + sel.shownLon : '';
-  if (ts !== kk.trailSig) {
-    kk.trailSig = ts; if (kk.trail) { kk.trail.setMap(null); kk.trail = null; }
-    if (ts && sel.history.length > 1) {
-      var path = sel.history.map(function (h) { return new kakao.maps.LatLng(h[1], h[2]); }).concat([new kakao.maps.LatLng(sel.shownLat, sel.shownLon)]);
-      kk.trail = new kakao.maps.Polyline({ path: path, strokeWeight: 4, strokeColor: sel.color, strokeOpacity: 0.75, strokeStyle: 'solid', zIndex: 5 });
-      kk.trail.setMap(kk.map);
-    }
-  }
+    (st ? '<div class="st' + (st.label ? ' two' : '') + '">' + icon(st.icon) + '<div>' + (st.label ? '<small>' + esc(st.label) + '</small>' : '') + '<b>' + esc(st.value) + '</b></div></div>' : '') +
+    '</div><div class="tip"></div><div class="dot"></div></div>';
 }
-
 // ------------------------------------------------------------------ bottom sheet: follows the finger, settles with a spring
 var ui = { tab: 'location', sheetTab: 'people', selected: null, pages: [], sheet: 1, adding: false, modal: null, inboxSeg: 'chat', tripFilter: 0 };
 var NAV_H = 64, SHEET_STOPS = [0.2, 0.44, 0.86];
@@ -1150,6 +1125,7 @@ function statusText(c, m) {
   if (batteryDead(m.battery, m.lastSeen, t)) return T('batteryDead', { w: whereLabel(c, m), t: clock(m.lastSeen) });
   if (m.isMe && !S.gps) return T('gpsSearching');
   var kmh = m.isMe ? myKmh() : m.speed * 3.6;
+  if (m.mode === 'fly') return T('flyingNow');
   if (m.mode === 'drive' && kmh >= R.DRIVE_KMH) return T('drivingNow', { s: fmtSpeed(kmh) });
   if (m.mode !== 'stay') return T('movingNear', { w: whereLabel(c, m) });
   return T('sinceT', { w: whereLabel(c, m), t: clock(m.since) });
