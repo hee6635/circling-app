@@ -436,6 +436,9 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void haptic(String name) { CirclingHapticHelper.play(MainActivity.this, name); }
+
+        @JavascriptInterface
         public void vibrate(int ms) {
             Vibrator v = (Vibrator) getSystemService(VIBRATOR_SERVICE);
             if (v != null && v.hasVibrator()) v.vibrate(VibrationEffect.createOneShot(Math.max(10, Math.min(ms, 1000)), VibrationEffect.DEFAULT_AMPLITUDE));

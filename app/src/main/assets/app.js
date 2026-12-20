@@ -97,6 +97,10 @@ var hasNative = typeof window.Android !== 'undefined';
 function call(fn) { try { return fn(); } catch (e) { return null; } }
 var N = {
   notify: function (t, x, place) { if (hasNative) call(function () { Android.notify(t, x, !!place); }); },
+  haptic: function (name) {
+    if (hasNative) call(function () { Android.haptic(name); });
+    else if (navigator.vibrate) navigator.vibrate(name === 'error' ? [25, 40, 25, 40, 35] : name === 'success' ? [16, 48, 24] : name === 'longpress' ? 22 : 12);
+  },
   vibrate: function (ms) { if (hasNative) call(function () { Android.vibrate(ms); }); else if (navigator.vibrate) navigator.vibrate(ms); },
   share: function (t) { if (hasNative) call(function () { Android.share(t); }); else if (navigator.share) navigator.share({ text: t }).catch(function () { }); else toast(t); },
   openUrl: function (u) { if (hasNative) call(function () { Android.openUrl(u); }); else window.open(u, '_blank'); },
@@ -415,6 +419,7 @@ App.onResume = function () { tick(); upd.check(false); };
 App.onPause = function () { save(); };
 App.onNetwork = function (on) {
   var was = online; online = !!on;
+  if (was && !online) N.haptic('error');
   if (online && !was) resetTiles();
   checkEngine();
   updateChips();
@@ -1148,12 +1153,12 @@ App.onNativeMoveEnd = function (lat, lon, level, mpp, cx, cy, user) {
 App.onNativePin = function (id) {
   if (map.engine !== 'kn' || id.charAt(0) !== 'm') return;
   var m = circle().members.filter(function (x) { return 'm' + x.id === id; })[0];
-  if (m) { N.vibrate(8); selectMember(m.id); }
+  if (m) { N.haptic('tap'); selectMember(m.id); }
 };
 App.onNativeTap = function (x, y) { if (map.engine === 'kn') onMapTap(x, y); };
 App.onNativeLongPress = function (lat, lon) {
   if (map.engine !== 'kn' || ui.adding) return;
-  lpAt = Date.now(); N.vibrate(18); openSpot(lat, lon);
+  lpAt = Date.now(); N.haptic('longpress'); openSpot(lat, lon);
 };
 // a tap on a pin lands on the page (its box is kept), not on the map
 $('app').addEventListener('click', function (e) { if (map.engine === 'kn' && (e.target.id === 'app' || e.target.id === 'map')) onMapTap(e.clientX, e.clientY); });
@@ -1382,7 +1387,7 @@ function attachLongPress(el, toLL) {
     var r = el.getBoundingClientRect(); start = [e.clientX, e.clientY, e.clientX - r.left, e.clientY - r.top];
     timer = setTimeout(function () {
       if (!start || ui.adding) return;
-      timer = 0; lpAt = Date.now(); N.vibrate(18);
+      timer = 0; lpAt = Date.now(); N.haptic('longpress');
       var ll = toLL(start[2], start[3]); start = null;
       if (ll) openSpot(ll.lat, ll.lon);
     }, 550);
@@ -1493,17 +1498,30 @@ var ui = { tab: 'location', sheetTab: 'people', selected: null, pages: [], sheet
 var NAV_H = 64, SHEET_STOPS = [0.2, 0.44, 0.86];
 var sheetEl = $('sheet'), sheet = { h: 0, v: 0, raf: 0 };
 function sheetStops() { var full = window.innerHeight - NAV_H; return SHEET_STOPS.map(function (s, i) { return Math.round(i === 0 ? Math.max(150, full * s) : full * s); }); }
-function setSheetH(h) { sheet.h = h; sheetEl.style.height = h + 'px'; document.documentElement.style.setProperty('--sheet-h', h + 'px'); map.dirty = true; }
+function setSheetH(h) {
+  sheet.h = h;
+  var H = sheetStops()[2] + 48;                     // tallest stop + room for the spring to overshoot (hidden behind the tab bar)
+  if (sheet.H !== H) { sheet.H = H; sheetEl.style.height = H + 'px'; }
+  sheetEl.style.transform = 'translate3d(0,' + (H - h).toFixed(1) + 'px,0)';
+  document.documentElement.style.setProperty('--sheet-lift', h.toFixed(1) + 'px');
+  map.dirty = true;
+}
+/** The sheet came to rest: things that need real layout (scroll room, crosshair, map padding) catch up once. */
+function sheetSettled() {
+  document.documentElement.style.setProperty('--sheet-h', Math.round(sheet.h) + 'px');
+  var sb = $('sheet-body'); if (sb) sb.style.paddingBottom = Math.round(20 + sheet.H - sheet.h) + 'px';
+  layoutKakao();
+}
 function animateSheetTo(idx, v0) {
   ui.sheet = idx; var target = sheetStops()[idx];
   cancelAnimationFrame(sheet.raf); sheet.raf = 0;
-  if (reduced || !sheet.h) { setSheetH(target); layoutKakao(); return; }
+  if (reduced || !sheet.h) { setSheetH(target); sheetSettled(); return; }
   sheet.v = v0 || 0;
   var last = performance.now(), k = 420, c = 2 * Math.sqrt(k) * 0.88;
   function step(tm) {
     var dt = Math.min(0.032, (tm - last) / 1000); last = tm;
     var a = -k * (sheet.h - target) - c * sheet.v; sheet.v += a * dt; setSheetH(sheet.h + sheet.v * dt);
-    if (Math.abs(sheet.v) < 6 && Math.abs(sheet.h - target) < 0.6) { setSheetH(target); sheet.raf = 0; layoutKakao(); return; }
+    if (Math.abs(sheet.v) < 6 && Math.abs(sheet.h - target) < 0.6) { setSheetH(target); sheet.raf = 0; sheetSettled(); return; }
     sheet.raf = requestAnimationFrame(step);
   }
   sheet.raf = requestAnimationFrame(step);
@@ -1844,8 +1862,15 @@ function sendChat() {
 }
 
 // ------------------------------------------------------------------ modals
-function openModal(html) { var m = $('modal'); m.innerHTML = '<div class="modal-card"><div class="grip"></div>' + html + '</div>'; m.classList.remove('hidden'); ui.modal = true; }
-function closeModal() { clearSpot(); ui.spot = null; $('modal').classList.add('hidden'); $('modal').innerHTML = ''; ui.modal = null; if (map.draft) { map.draft = null; draft = null; map.dirty = true; } }
+var modalT = 0;
+function openModal(html) { var m = $('modal'); clearTimeout(modalT); m.classList.remove('closing'); m.innerHTML = '<div class="modal-card"><div class="grip"></div>' + html + '</div>'; m.classList.remove('hidden'); ui.modal = true; }
+function closeModal() {
+  clearSpot(); ui.spot = null; ui.modal = null;
+  var md = $('modal');
+  if (!md.classList.contains('hidden') && !md.classList.contains('closing') && !reduced) {
+    md.classList.add('closing'); clearTimeout(modalT);
+    modalT = setTimeout(function () { md.classList.add('hidden'); md.classList.remove('closing'); md.innerHTML = ''; }, 180);
+  } else if (!md.classList.contains('closing')) { md.classList.add('hidden'); md.innerHTML = ''; } if (map.draft) { map.draft = null; draft = null; map.dirty = true; } }
 var draft = null;
 function openPlaceForm(p, lat, lon) {
   draft = p ? { id: p.id, name: p.name, kind: p.kind, lat: p.lat, lon: p.lon, radius: p.radius, arrive: p.arrive, leave: p.leave }
@@ -1867,6 +1892,7 @@ function openPlaceForm(p, lat, lon) {
 function radToSlider(r) { return Math.round(Math.log(r / R.RADIUS_MIN) / Math.log(R.RADIUS_MAX / R.RADIUS_MIN) * 1000); }
 function sliderToRad(v) { return R.RADIUS_MIN * Math.pow(R.RADIUS_MAX / R.RADIUS_MIN, v / 1000); }
 function savePlace() {
+  N.haptic('success');
   var c = circle(), name = ($('pl-name').value || '').trim() || T(kindOf(draft.kind)[1]);
   draft.arrive = $('pl-arrive').checked; draft.leave = $('pl-leave').checked;
   if (draft.id) {
@@ -1912,7 +1938,7 @@ function checkIn() {
   var c = circle(), m = me(c); if (!m) return;
   var ok = S.sharing && S.gps && now() - S.gps.time < 60;
   pushEvent(c, 'checkin', m.id, T('evCheckin', { who: who(m), p: ok ? whereLabel(c, m) : T('noLoc') }), true);
-  N.vibrate(20); toast(T('checkinSent')); save();
+  N.haptic('success'); toast(T('checkinSent')); save();
 }
 
 // ------------------------------------------------------------------ actions
@@ -1920,6 +1946,10 @@ function goTab(tab) {
   ui.tab = tab; ui.pages = []; closeCircleMenu(); stopAddPlace(); closeModal();
   renderPage(); if (tab === 'location') { renderSheet(); map.dirty = true; }
 }
+// a light tick on tabs, map buttons and segmented controls (capture: before any handler stops the click)
+document.addEventListener('click', function (e) {
+  if (e.target.closest && e.target.closest('#bottomnav button, .fab, .seg button, #sheet-tabs button, .spot-btn, #map-actions button, .kinds button, .style-opt')) N.haptic('tap');
+}, true);
 document.addEventListener('click', function (e) {
   var kb = e.target.closest('[data-kind]'); if (kb && draft) { draft.kind = kb.getAttribute('data-kind'); document.querySelectorAll('[data-kind]').forEach(function (b) { b.classList.toggle('on', b === kb); }); map.dirty = true; return; }
   var st = e.target.closest('#sheet-tabs button'); if (st) { ui.sheetTab = st.getAttribute('data-st'); ui.selected = null; map.follow = null; renderSheet(); map.dirty = true; return; }
@@ -2008,6 +2038,7 @@ document.addEventListener('click', function (e) {
 });
 document.addEventListener('change', function (e) {
   var t = e.target;
+  if (t.type === 'checkbox') N.haptic(t.checked ? 'alertOn' : 'alertOff');
   if (t.getAttribute('data-set')) {
     var k = t.getAttribute('data-set'); S[k] = t.checked;
     if (k === 'driveDetect' && !t.checked && S.myTrip) endMyTrip(now());
@@ -2100,6 +2131,7 @@ App.onUpdateProgress = function (p) { upd.pct = p; updPill(); liveRefreshPage();
 App.onUpdateFail = function (why) {
   upd.pct = -1; updPill();
   upd.err = why;
+  if (why !== 'latest' && why !== 'cancelled') N.haptic('error');
   toast(why === 'permission' ? T('updPermission') : why === 'latest' ? T('updLatest') : why === 'cancelled' ? T('updCancelled') : T('updFailed'));
   liveRefreshPage();
 };
@@ -2129,9 +2161,9 @@ $('photo-input').addEventListener('change', function (e) { pickPhoto(e.target.fi
 if (!hasNative) { online = navigator.onLine !== false; window.addEventListener('online', function () { App.onNetwork(true); }); window.addEventListener('offline', function () { App.onNetwork(false); }); }
 if (S.seeded && S.origin) { map.lat = S.origin.lat; map.lon = S.origin.lon; map.zoom = 13.5; }
 else { var fs = fallbackSpot(); map.lat = fs.lat; map.lon = fs.lon; }
-window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()[ui.sheet]); layoutKakao(); });
+window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); });
 document.addEventListener('visibilitychange', function () { if (document.hidden) save(); else tick(); });
-resize(); setSheetH(sheetStops()[ui.sheet]); initMap(); renderAll();
+resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); initMap(); renderAll();
 requestAnimationFrame(loop);
 setTimeout(function () { upd.check(true); }, 4000);
 $('update-pill').addEventListener('click', function () { if (upd.pct < 0) upd.install(); });
