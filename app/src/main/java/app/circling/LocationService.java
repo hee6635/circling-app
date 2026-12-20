@@ -180,8 +180,8 @@ public class LocationService extends Service implements LocationListener {
         if (acc > 200) return;
 
         // moving? measured speed, or clearly left the spot we were at
-        boolean moved = (l.hasSpeed() && l.getSpeed() > 1.2f && acc < 50)
-                || (anchor != null && anchor.distanceTo(l) > Math.max(60, acc + (anchor.hasAccuracy() ? anchor.getAccuracy() : 50)));
+        boolean moved = (l.hasSpeed() && l.getSpeed() > 1.5f && acc < 25)
+                || (anchor != null && anchor.distanceTo(l) > Math.max(100, acc * 2 + (anchor.hasAccuracy() ? anchor.getAccuracy() : 50)));
         if (anchor == null || moved) { anchor = l; if (moved) lastMoveAt = now; }
         else if (acc < (anchor.hasAccuracy() ? anchor.getAccuracy() : 100)) anchor = l;
         if (moved && !fast) listen(true);

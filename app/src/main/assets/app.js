@@ -468,6 +468,7 @@ function importBg() {
   S.circles.forEach(function (c) {
     var m = me(c); if (!m || !m.sharing) return;
     var H = m.history, last = H[H.length - 1], p = null, jumps = 0;
+    var st = last ? { lat: last[1], lon: last[2], acc: 30, moving: false, outN: 0, t: last[0], keep: true } : { lat: null, keep: true };
     fx.forEach(function (f) {
       var t = f[0] / 1000, acc = f[3] > 0 ? f[3] : 50, spd = f[4];
       if (last && t <= last[0]) return;
@@ -475,11 +476,11 @@ function importBg() {
       if (p) {
         var d = dist(p.lat, p.lon, f[1], f[2]), dt = Math.max(1, t - p.t), noise = acc + Math.min(p.acc, 100) * 0.5;
         if (acc > 40 && acc > p.acc * 2 && dt < 120 && !(spd > 3)) return;                    // much worse than the fix just before
-        if (d < noise * 0.9 && !(spd > 1.5)) return;                                         // inside the uncertainty
         if (!(spd >= 0) && dt < 600 && (d - noise) / dt > 70 && ++jumps < 3) return;          // impossible jump
         jumps = 0;
       }
       p = { t: t, lat: f[1], lon: f[2], acc: acc };
+      if (stayGate(st, { t: t, lat: f[1], lon: f[2], acc: acc, spd: spd }).still) return;    // resting: wander is not a route
       var kmh = spd >= 0 ? spd * 3.6 : 0;
       if (last && t - last[0] < 20 && dist(last[1], last[2], f[1], f[2]) < 150) return;       // keep a crumb every 20 s or so
       last = [Math.round(t), f[1], f[2], Math.round(kmh)];
@@ -490,6 +491,55 @@ function importBg() {
   });
   if (added) { save(); map.dirty = true; var cp = currentPage(); if (cp && cp.name === 'trips') renderPage(); }
   return added;
+}
+/**
+ * Resting or moving. While resting, every fix within a generous circle around the resting spot is GPS
+ * wander, not movement: the position stays put. Leaving takes a walking speed measured by GPS three times
+ * in a row, or 30 s outside the circle while getting further away. Moving turns back into resting after 45 s of slow speed.
+ * st is the gate's state; f = {t (s), lat, lon, acc (m), spd (m/s, -1 unknown)}. Returns the position to use.
+ */
+function stayGate(st, f) {
+  if (st.lat == null || (!st.keep && f.t - (st.t || 0) > 300)) {                   // first fix, or a long silence: start resting here
+    st.lat = f.lat; st.lon = f.lon; st.acc = f.acc; st.moving = false; st.outN = 0; st.fastN = 0; st.slowT = null; st.t = f.t;
+    return { lat: f.lat, lon: f.lon, still: true };
+  }
+  var d = dist(st.lat, st.lon, f.lat, f.lon), R = Math.min(200, Math.max(60, f.acc * 2 + 30)), dt = Math.max(1, f.t - st.t);
+  var fast = f.spd > 1.0 && f.acc < 25;
+  st.t = f.t;
+  if (!st.moving) {
+    st.fastN = fast ? (st.fastN || 0) + 1 : 0;
+    if (st.fastN >= 3 && d > 25) {                                    // walking or driving, measured by GPS
+      st.moving = true; st.slowT = null; st.lat = f.lat; st.lon = f.lon; st.acc = f.acc;
+      return { lat: f.lat, lon: f.lon, still: false };
+    }
+    if (d <= R) {
+      st.outN = 0;
+      if (f.acc <= 15 && f.acc < st.acc * 0.6) { st.lat = f.lat; st.lon = f.lon; st.acc = f.acc; }   // a much sharper fix of the same spot
+      return { lat: st.lat, lon: st.lon, still: true };
+    }
+    if (f.spd >= 0 && f.spd < 0.5 && f.acc < 40) { st.outN = 0; return { lat: st.lat, lon: st.lon, still: true }; }   // GPS says: standing still
+    if (!st.outN) { st.outT = f.t; st.outLat = f.lat; st.outLon = f.lon; st.outD = d; }
+    st.outN++;
+    // no usable speed: stay outside for 30 s and keep getting further away
+    if (st.outN >= 3 && f.t - st.outT >= 30 && d > st.outD + 15 && dist(st.outLat, st.outLon, f.lat, f.lon) > 25) {
+      st.moving = true; st.slowT = null; st.lat = f.lat; st.lon = f.lon; st.acc = f.acc;
+      return { lat: f.lat, lon: f.lon, still: false };
+    }
+    return { lat: st.lat, lon: st.lon, still: true };
+  }
+  var v = f.spd >= 0 ? f.spd : d / dt;
+  if (v < 0.8) { if (st.slowT == null) st.slowT = f.t; } else st.slowT = null;
+  st.stopN = f.spd >= 0 && f.spd < 0.5 && f.acc < 30 ? (st.stopN || 0) + 1 : 0;      // GPS itself says standing still
+  st.lat = f.lat; st.lon = f.lon; st.acc = f.acc;
+  if (st.stopN >= 5 || (st.slowT != null && f.t - st.slowT >= 45)) { st.moving = false; st.outN = 0; st.fastN = 0; st.stopN = 0; return { lat: f.lat, lon: f.lon, still: true }; }
+  return { lat: f.lat, lon: f.lon, still: false };
+}
+var gate = { lat: null };
+/** Once: runs the saved route through the same resting check, removing the wander already recorded. */
+function regate(H) {
+  var st = { lat: null, keep: true }, out = [];
+  H.forEach(function (h) { var g = stayGate(st, { t: h[0], lat: h[1], lon: h[2], acc: 20, spd: (h[3] || 0) / 3.6 }); if (!g.still || !out.length) out.push(h); });
+  var n = H.length - out.length; H.length = 0; out.forEach(function (h) { H.push(h); }); return n;
 }
 function syncBg() { N.bgSet(S.sharing && S.bgTrack !== false); }
 function moveAt(c, m, t) { var l = histMoves(c, m); for (var i = 0; i < l.length; i++) if (l[i].start === t) return l[i]; return null; }
@@ -514,6 +564,9 @@ App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
     if (hold) { lat = prev.lat; lon = prev.lon; acc = Math.min(acc, prev.acc || acc); spd = 0; posTime = prev.posTime || prev.time; }
     else if (!hasSpd) spd = gap < 120 ? Math.min(70, Math.max(0, d - noise) / dt) : 0;
   }
+  // resting: GPS wander inside the resting circle is not movement
+  var gq = stayGate(gate, { t: t, lat: lat, lon: lon, acc: acc, spd: hasSpd ? speed : -1 });
+  if (gq.still) { if (gq.lat !== lat || gq.lon !== lon) posTime = prev ? prev.posTime || prev.time : t; lat = gq.lat; lon = gq.lon; spd = 0; }
   // a flight needs several measured fast fixes in a row
   if (hasSpd && speed * 3.6 >= R.FLY_HIGH_KMH && acc < 200) flyN++; else flyN = 0;
   var accel = prev && t > prev.time ? (spd - prev.speed) / (t - prev.time) : 0;
@@ -2287,6 +2340,7 @@ else { var fs = fallbackSpot(); map.lat = fs.lat; map.lon = fs.lon; }
 window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); });
 document.addEventListener('visibilitychange', function () { if (document.hidden) save(); else tick(); });
 if (S.seeded) S.circles.forEach(function (c) { var mm = me(c); if (mm && mm.history) despike(mm.history); });
+if (S.seeded && !S.regated) { S.regated = true; S.circles.forEach(function (c) { var mm = me(c); if (mm && mm.history) regate(mm.history); }); save(); }
 if (S.seeded) importBg();
 if (S.bgTrack == null) S.bgTrack = true;
 syncBg();
