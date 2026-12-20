@@ -27,6 +27,9 @@ android {
 
     buildFeatures { buildConfig true }
 
+    // store the map engine's native library compressed: the APK stays small enough to send to a phone
+    packaging { jniLibs { useLegacyPackaging true } }
+
     signingConfigs {
         release {
             if (ksPath) {
