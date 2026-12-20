@@ -44,7 +44,9 @@ final class TileCache {
 
     static boolean isTile(String url) {
         // MapTiler (satellite) tiles are not stored: its terms limit offline copies, so the WebView loads them itself
-        if (url == null || url.contains(".daumcdn.net/") || url.contains(".kakao.com/") || url.contains(".kakaocdn.net/")) return false;   // Kakao: their terms forbid storing map images (url.startsWith(VECTOR_HOST) || TILE.matcher(url).matches());
+        if (url == null || url.contains(".daumcdn.net/") || url.contains(".kakao.com/") || url.contains(".kakaocdn.net/")) return false;   // Kakao: their terms forbid storing map images
+        return !url.startsWith("https://api.maptiler.com/") &&
+                (url.startsWith(VECTOR_HOST) || TILE.matcher(url).matches());
     }
 
     WebResourceResponse get(String url, boolean online) {
