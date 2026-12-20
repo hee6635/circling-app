@@ -34,7 +34,8 @@ import java.nio.file.Files;
  * positions once a minute (plus positions other apps ask for) until the phone moves again.
  */
 public class LocationService extends Service implements LocationListener {
-    private static final String CH = "tracking";
+    /** Lowest importance: no status-bar icon, no sound, folded at the bottom of the shade. (A channel's importance is fixed once made, hence the new id.) */
+    private static final String CH = "tracking_quiet";
     private static final int NOTIF_ID = 7;
     private static final String PREFS = "bg";
     private static final String FILE = "bg_fixes.jsonl";
@@ -106,7 +107,8 @@ public class LocationService extends Service implements LocationListener {
         super.onCreate();
         NotificationManager nm = getSystemService(NotificationManager.class);
         if (nm != null) {
-            NotificationChannel ch = new NotificationChannel(CH, getString(R.string.ch_tracking), NotificationManager.IMPORTANCE_LOW);
+            try { nm.deleteNotificationChannel("tracking"); } catch (Exception ignored) { }
+            NotificationChannel ch = new NotificationChannel(CH, getString(R.string.ch_tracking), NotificationManager.IMPORTANCE_MIN);
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
         }
@@ -120,6 +122,7 @@ public class LocationService extends Service implements LocationListener {
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_SERVICE)
                 .build();
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
