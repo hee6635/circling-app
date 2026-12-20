@@ -66,6 +66,7 @@ public class MainActivity extends Activity {
     private PassThroughWebView web;
     /** Native Kakao map under the page (null when the app was built without a native key). */
     private NativeMap nmap;
+    private Updater updater;
     private LocationManager lm;
     private TileCache tiles;
     private boolean pageReady = false;
@@ -156,6 +157,7 @@ public class MainActivity extends Activity {
                 pushState();
             }
         });
+        updater = new Updater(this, this::js);
         web.addJavascriptInterface(new Bridge(), "Android");
         web.loadUrl(APP_URL);
 
@@ -202,6 +204,12 @@ public class MainActivity extends Activity {
         if (nmap != null) nmap.finish();
         if (web != null) web.destroy();
         super.onDestroy();
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        if (i != null && Updater.ACTION_STATUS.equals(i.getAction()) && updater != null) updater.onStatus(i);
     }
 
     @Override
@@ -348,6 +356,16 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ bridge
 
     private final class Bridge {
+        // ---- updates from the home server
+        @JavascriptInterface
+        public String appVersion() { return BuildConfig.VERSION_NAME + "|" + BuildConfig.VERSION_CODE; }
+
+        @JavascriptInterface
+        public void checkUpdate(String base) { if (updater != null && base != null && base.matches("https?://.+/")) updater.check(base); }
+
+        @JavascriptInterface
+        public void installUpdate(String base) { if (updater != null && base != null && base.matches("https?://.+/")) main.post(() -> updater.install(base)); }
+
         // ---- native Kakao map (under the page)
         @JavascriptInterface
         public boolean nativeMapAvailable() { return nmap != null; }

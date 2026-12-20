@@ -56,6 +56,7 @@ var TZ_FALLBACK = {
 
 // ------------------------------------------------------------------ icons
 var ICONS = {
+  download: '<path d="M12 4v11m0 0l-4.5-4.5M12 15l4.5-4.5M5 20h14"/>',
   pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
   route: '<circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/>',
   chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5z"/>',
@@ -205,7 +206,7 @@ var KEY = 'circling.v1';
 var S = null;
 function defaults() {
   return {
-    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '', kakaoKey: '', mePhoto: '', nativeMap: true,
+    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '', kakaoKey: '', mePhoto: '', nativeMap: true, updateUrl: 'http://192.168.50.243/local/circling/',
     sharing: true, driveDetect: true, notif: { arrive: true, leave: true, battery: true, chat: true, speed: false, brake: false }, speedLimit: null,
     origin: null, originFallback: true, seeded: false, gps: null, phoneBattery: -1, phoneCharging: false, myTrip: null, addr: {}, lastTick: now(), lastPrune: 0
   };
@@ -410,7 +411,7 @@ App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
 App.onBattery = function (pct, charging) { S.phoneBattery = pct; S.phoneCharging = !!charging; };
 App.onPermission = function (ok) { permissionOk = !!ok; updateChips(); };
 App.onProviderOff = function () { updateChips(); };
-App.onResume = function () { tick(); };
+App.onResume = function () { tick(); upd.check(false); };
 App.onPause = function () { save(); };
 App.onNetwork = function (on) {
   var was = online; online = !!on;
@@ -1633,7 +1634,7 @@ function pageBody(p) {
         menuItem('car', T('locationAndTrips'), 'sub', null, ' data-page="loc"') + menuItem('bell', T('notifications'), 'sub', null, ' data-page="notif"') + menuItem('map', T('map'), 'sub', null, ' data-page="map"') +
         menuItem('globe', T('langUnits'), 'sub', (S.lang === 'auto' ? LANG_NAMES[LANG] : LANG_NAMES[S.lang]) + ' · ' + units(), ' data-page="lang"') +
         menuItem('sun', T('display'), 'sub', themeLabel(), ' data-page="display"') + menuItem('lock', T('privacy'), 'sub', null, ' data-page="privacy"') + '</div>';
-      h += '<div class="section-title">' + esc(T('secInfo')) + '</div><div class="menu">' + menuItem('shield', T('phoneSos'), 'phone-sos') + menuItem('info', T('about'), 'sub', VERSION, ' data-page="about"') + '</div>';
+      h += '<div class="section-title">' + esc(T('secInfo')) + '</div><div class="menu">' + menuItem('shield', T('phoneSos'), 'phone-sos') + menuItem('info', T('about'), 'sub', (upd.info && upd.info.newer ? T('updBadge') + ' · ' : '') + (upd.ver || VERSION), ' data-page="about"') + '</div>';
       h += '<div class="muted" style="padding:4px 6px">' + esc(T('phoneSosHint')) + '</div>';
       break;
     }
@@ -1684,7 +1685,8 @@ function pageBody(p) {
       h += '<div class="muted" style="padding:4px 6px 12px">' + esc(T('retentionHint')) + '</div><button class="btn wide danger-text" data-act="reset">' + esc(T('resetData')) + '</button>';
       break;
     case 'about':
-      h += '<div class="card muted" style="font-size:14.5px">' + T('aboutText', { v: VERSION }) + '</div>';
+      if (hasNative) h += updCardHtml();
+      h += '<div class="card muted" style="font-size:14.5px">' + T('aboutText', { v: upd.ver || VERSION }) + '</div>';
       break;
   }
   return h;
@@ -1885,6 +1887,9 @@ document.addEventListener('click', function (e) {
       if (sv === 'satellite' && !S.maptilerKey && map.engine !== 'kakao') { toast(T('needKey')); goTab('settings'); openPage('map'); break; }
       S.mapStyle = sv; save(); resetTiles(); applyKakaoType(); break;
     }
+    case 'upd-check': upd.check(true); toast(T('updChecking')); break;
+    case 'upd-install': upd.install(); break;
+    case 'upd-save': { S.updateUrl = ($('upd-url').value || '').trim(); save(); toast(T('saved')); upd.check(true); break; }
     case 'kk-save': { S.kakaoKey = ($('kk-key').value || '').trim(); save(); kk.failedAt = 0; toast(T('saved')); if (!kk.ready) checkEngine(); else toast(T('kakaoRestart')); renderPage(); break; }
     case 'mt-save': { S.maptilerKey = ($('mt-key').value || '').trim(); if (S.maptilerKey) S.mapStyle = 'satellite'; save(); resetTiles(); toast(T('saved')); renderPage(); break; }
     case 'set-opt': {
@@ -1964,6 +1969,54 @@ function refreshUi() {
   if (!typing && ui.tab === 'location' && !ui.pages.length && !ui.modal) renderSheet();
   liveRefreshPage(); updateChips();
 }
+// ------------------------------------------------------------------ updates from the home server
+/** The home server keeps the newest APK in Home Assistant's www folder; the app checks it (every 30 min at most,
+ *  on start and when reopened) and installs with Android's own installer. Works on the home network. */
+var upd = { info: null, err: '', pct: -1, last: 0, ver: '', code: 0, pill: false };
+(function () { if (!hasNative) return; var v = call(function () { return Android.appVersion(); }); if (v) { var p = String(v).split('|'); upd.ver = p[0]; upd.code = +p[1] || 0; } })();
+upd.base = function () { var u = (S.updateUrl || '').trim(); if (u && !/\/$/.test(u)) u += '/'; return u; };
+upd.check = function (force) {
+  if (!hasNative || !upd.base()) return;
+  if (!force && Date.now() - upd.last < 30 * 60000) return;
+  upd.last = Date.now(); upd.err = '';
+  call(function () { Android.checkUpdate(upd.base()); });
+};
+upd.install = function () {
+  if (!hasNative) return;
+  upd.pct = 0; upd.err = ''; updPill(); liveRefreshPage();
+  call(function () { Android.installUpdate(upd.base()); });
+};
+function updPill() {
+  var el = $('update-pill'), show = !!(upd.info && upd.info.newer);
+  if (!el) return;
+  el.classList.toggle('hidden', !show);
+  if (!show) return;
+  el.innerHTML = icon('download', 'sm') + '<span>' + esc(upd.pct >= 0 ? T('updDownloading', { p: upd.pct }) : T('updAvailable', { v: upd.info.versionName || '' })) + '</span>';
+}
+App.onUpdateInfo = function (j, why) {
+  if (!j) { upd.err = why || 'offline'; liveRefreshPage(); return; }
+  upd.info = j; upd.err = ''; updPill(); liveRefreshPage();
+};
+App.onUpdateProgress = function (p) { upd.pct = p; updPill(); liveRefreshPage(); };
+App.onUpdateFail = function (why) {
+  upd.pct = -1; updPill();
+  upd.err = why;
+  toast(why === 'permission' ? T('updPermission') : why === 'latest' ? T('updLatest') : why === 'cancelled' ? T('updCancelled') : T('updFailed'));
+  liveRefreshPage();
+};
+function updCardHtml() {
+  var h = '<div class="section-title">' + esc(T('updTitle')) + '</div><div class="card">';
+  h += '<div style="font-weight:700">' + esc(T('updInstalled', { v: upd.ver || VERSION })) + '</div>';
+  var st = upd.pct >= 0 ? T('updDownloading', { p: upd.pct }) : upd.info && upd.info.newer ? T('updAvailable', { v: upd.info.versionName || '' }) : upd.info ? T('updLatest') : upd.err ? T('updNoServer') : T('updChecking');
+  h += '<div class="muted" style="margin-top:4px">' + esc(st) + '</div>';
+  if (upd.pct >= 0) h += '<div style="height:6px;border-radius:3px;background:var(--face);margin:10px 0"><div style="height:6px;border-radius:3px;background:var(--accent);width:' + upd.pct + '%"></div></div>';
+  h += '<div class="btn-row" style="margin-top:10px">' + (upd.info && upd.info.newer && upd.pct < 0 ? '<button class="btn primary" data-act="upd-install">' + esc(T('updInstall')) + '</button>' : '') +
+    '<button class="btn" data-act="upd-check">' + esc(T('updCheck')) + '</button></div>';
+  h += '<div class="field"><input type="text" id="upd-url" value="' + esc(S.updateUrl || '') + '" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="http://…/local/circling/"></div>' +
+    '<div class="muted">' + esc(T('updHint')) + '</div><div class="btn-row" style="margin-top:8px"><button class="btn" data-act="upd-save">' + esc(T('save')) + '</button></div></div>';
+  return h;
+}
+
 function renderAll() { renderSheet(); renderPage(); refreshUi(); map.dirty = true; }
 
 // ------------------------------------------------------------------ start
@@ -1981,6 +2034,8 @@ window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()
 document.addEventListener('visibilitychange', function () { if (document.hidden) save(); else tick(); });
 resize(); setSheetH(sheetStops()[ui.sheet]); initMap(); renderAll();
 requestAnimationFrame(loop);
+setTimeout(function () { upd.check(true); }, 4000);
+$('update-pill').addEventListener('click', function () { if (upd.pct < 0) upd.install(); });
 if (!hasNative) {
   browserGeo();
   if (navigator.getBattery) navigator.getBattery().then(function (b) {

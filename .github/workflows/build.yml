@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write   # publish the APK to the 'apk' release
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -60,3 +63,19 @@ jobs:
           name: circling-apk
           path: circling-*.apk
           retention-days: 30
+
+      # The home server (Home Assistant AppDaemon) picks this up every 30 minutes; the app updates from there.
+      # Only builds signed with the real key go out: a temporary-key APK cannot update the installed app.
+      - name: Publish to the 'apk' release
+        if: env.KS_PATH != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ github.run_number }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk circling.apk
+          SHA=$(sha256sum circling.apk | cut -d' ' -f1)
+          SIZE=$(stat -c%s circling.apk)
+          printf '{"versionCode":%s,"versionName":"1.0.%s","sha256":"%s","size":%s,"commit":"%s"}\n' \
+            "$VERSION_CODE" "$VERSION_CODE" "$SHA" "$SIZE" "${GITHUB_SHA::7}" > circling.json
+          gh release view apk >/dev/null 2>&1 || gh release create apk --title "apk" --notes "Newest signed APK for in-app updates (overwritten on every build)."
+          gh release upload apk circling.apk circling.json --clobber
