@@ -57,7 +57,7 @@ class NativeOverlays {
     private final LabelLayer people, places, beams;
     private final Map<String, Pin> pins = new HashMap<>();
     private final List<Polygon> circles = new ArrayList<>();
-    private Polyline trail;
+    private final List<Polyline> trail = new ArrayList<>();
     private String tracking = "";
     private Bitmap beamBmp;
 
@@ -187,17 +187,23 @@ class NativeOverlays {
                 }
                 break;
             }
-            case "trail": {     // the selected person's route today
-                if (trail != null) { trail.remove(); trail = null; }
-                JSONArray pts = o.getJSONArray("pts");
-                if (pts.length() < 2) break;
-                List<LatLng> ll = new ArrayList<>(pts.length());
-                for (int i = 0; i < pts.length(); i++) { JSONArray q = pts.getJSONArray(i); ll.add(LatLng.from(q.getDouble(0), q.getDouble(1))); }
+            case "trail": {     // the selected person's route today, in pieces (gaps where the app was closed)
+                for (Polyline l : trail) l.remove();
+                trail.clear();
+                JSONArray segs = o.optJSONArray("segs");
+                if (segs == null) break;
                 int color = SAGE;
                 try { color = Color.parseColor(o.optString("color", "#1F8A6B")); } catch (Exception ignored) { }
                 color = (color & 0x00FFFFFF) | 0xD9000000;
-                trail = km.getShapeManager().getLayer().addPolyline(PolylineOptions.from(MapPoints.fromLatLng(ll),
-                        PolylineStyles.from(PolylineStyle.from(5f, color, 1.5f, Color.WHITE))));
+                for (int s = 0; s < segs.length(); s++) {
+                    JSONArray pts = segs.getJSONArray(s);
+                    if (pts.length() < 2) continue;
+                    List<LatLng> ll = new ArrayList<>(pts.length());
+                    for (int i = 0; i < pts.length(); i++) { JSONArray q = pts.getJSONArray(i); ll.add(LatLng.from(q.getDouble(0), q.getDouble(1))); }
+                    Polyline l = km.getShapeManager().getLayer().addPolyline(PolylineOptions.from(MapPoints.fromLatLng(ll),
+                            PolylineStyles.from(PolylineStyle.from(5f, color, 1.5f, Color.WHITE))));
+                    if (l != null) trail.add(l);
+                }
                 break;
             }
             case "track": {     // camera rides along with someone ("" stops)

@@ -410,6 +410,53 @@ function despike(hist) {
   hist.forEach(function (h) { if (h[3] > 300) h[3] = 0; });
   return n0 - hist.length;
 }
+/** A long silence followed by a far-away point is a gap (the app was closed), not a straight-line trip. */
+function isGap(a, b) { return b[0] - a[0] > 600 && dist(a[1], a[2], b[1], b[2]) > 300; }
+/** Today's route (since midnight) in pieces, split at gaps, ending at the shown position. */
+function trailSegs(m) {
+  var d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  var from = d0.getTime() / 1000, segs = [], cur = null, last = null;
+  var pts = (m.history || []).filter(function (h) { return h[0] >= from; }).map(function (h) { return [h[0], h[1], h[2]]; });
+  var dp = dispPos(m); pts.push([now(), dp[0], dp[1]]);
+  pts.forEach(function (p) {
+    if (!last || isGap(last, p)) { cur = []; segs.push(cur); }
+    cur.push([p[1], p[2]]); last = p;
+  });
+  return segs.filter(function (s) { return s.length > 1; });
+}
+/** Moves rebuilt from the saved route: breadcrumbs with no long pause, long enough and really going somewhere. */
+function histMoves(c, m) {
+  var H = m.history || [], out = [], run = null;
+  function start(p, t) { run = { start: t, end: t, path: [[p[1], p[2]]], dist: 0, top: p[3] || 0, far: 0 }; }
+  function add(p) {
+    var q = run.path[run.path.length - 1], o = run.path[0];
+    run.dist += dist(q[0], q[1], p[1], p[2]); run.path.push([p[1], p[2]]); run.end = p[0];
+    run.top = Math.max(run.top, p[3] || 0); run.far = Math.max(run.far, dist(o[0], o[1], p[1], p[2]));
+  }
+  function close() { if (run && run.path.length >= 3 && run.dist >= R.TRIP_MIN_M && run.far >= 200) out.push(run); run = null; }
+  for (var i = 1; i < H.length; i++) {
+    var a = H[i - 1], b = H[i];
+    if (b[0] - a[0] > R.TRIP_END_S) {                       // stood still, or the app was closed
+      close();
+      if (isGap(a, b)) start(b, b[0]); else { start(a, b[0] - R.CRUMB_S); add(b); }
+      continue;
+    }
+    if (!run) start(a, a[0]);
+    add(b);
+  }
+  close();
+  var live = m.isMe && S.myTrip;
+  return out.filter(function (r) {
+    return !m.trips.some(function (t) { return t.start < r.end && t.end > r.start; }) && !(live && live.start < r.end);
+  }).map(function (r) {
+    var a = r.path[0], z = r.path[r.path.length - 1], pa = placeAt(a[0], a[1], c.places), pz = placeAt(z[0], z[1], c.places);
+    r.from = pa ? placeById(c, pa).name : addrOf(a[0], a[1]);
+    r.to = pz ? placeById(c, pz).name : addrOf(z[0], z[1]);
+    r.car = r.dist / Math.max(60, r.end - r.start) * 3.6 >= 20;
+    return r;
+  });
+}
+function moveAt(c, m, t) { var l = histMoves(c, m); for (var i = 0; i < l.length; i++) if (l[i].start === t) return l[i]; return null; }
 window.App = window.App || {};
 App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
   var t = now(), first = !S.seeded;
@@ -941,10 +988,9 @@ function drawAvatar(x, y, m, selected) {
   return [x, cy];
 }
 function drawTrail(m) {
-  if (!m.history || m.history.length < 2) return;
+  var segs = trailSegs(m); if (!segs.length) return;
   ctx.beginPath();
-  m.history.forEach(function (h, i) { var s = toScreen(h[1], h[2]); if (i) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]); });
-  var dp = dispPos(m), e = toScreen(dp[0], dp[1]); ctx.lineTo(e[0], e[1]);
+  segs.forEach(function (sg) { sg.forEach(function (h, i) { var s = toScreen(h[0], h[1]); if (i) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]); }); });
   ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.strokeStyle = m.color; ctx.globalAlpha = 0.75; ctx.stroke(); ctx.globalAlpha = 1;
 }
 var hitAvatars = [];
@@ -1261,10 +1307,10 @@ function knSync() {
   });
   // the selected person's route
   var sel = ui.selected && memberById(c, ui.selected), ts = '';
-  if (sel && map.trail && sel.history && sel.history.length > 1) ts = sel.id + ':' + sel.history.length + ':' + sel.shownLat + ',' + sel.shownLon;
+  if (sel && map.trail && sel.history && sel.history.length) ts = sel.id + ':' + sel.history.length + ':' + sel.shownLat + ',' + sel.shownLon + ':' + new Date().getDate();
   if (ts !== kp.trail) {
     kp.trail = ts;
-    ops.push({ op: 'trail', color: sel ? sel.color : '', pts: ts ? sel.history.map(function (h) { return [h[1], h[2]]; }).concat([[sel.shownLat, sel.shownLon]]) : [] });
+    ops.push({ op: 'trail', color: sel ? sel.color : '', segs: ts ? trailSegs(sel) : [] });
   }
   // "this spot" (long press)
   if (map.spot) {
@@ -1394,14 +1440,13 @@ function kakaoOverlays() {
   }
   // trail of the selected person
   var sel = ui.selected && memberById(c, ui.selected);
-  var ts = sel && map.trail ? sel.id + ':' + sel.history.length + ':' + sel.shownLat + ',' + sel.shownLon : '';
+  var ts = sel && map.trail ? sel.id + ':' + sel.history.length + ':' + sel.shownLat + ',' + sel.shownLon + ':' + new Date().getDate() : '';
   if (ts !== kk.trailSig) {
-    kk.trailSig = ts; if (kk.trail) { kk.trail.setMap(null); kk.trail = null; }
-    if (ts && sel.history.length > 1) {
-      var path = sel.history.map(function (h) { return new kakao.maps.LatLng(h[1], h[2]); }).concat([new kakao.maps.LatLng(sel.shownLat, sel.shownLon)]);
-      kk.trail = new kakao.maps.Polyline({ path: path, strokeWeight: 4, strokeColor: sel.color, strokeOpacity: 0.75, strokeStyle: 'solid', zIndex: 5 });
-      kk.trail.setMap(kk.map);
-    }
+    kk.trailSig = ts; if (kk.trail) { kk.trail.forEach(function (l) { l.setMap(null); }); kk.trail = null; }
+    if (ts) kk.trail = trailSegs(sel).map(function (sg) {
+      var l = new kakao.maps.Polyline({ path: sg.map(function (p) { return new kakao.maps.LatLng(p[0], p[1]); }), strokeWeight: 4, strokeColor: sel.color, strokeOpacity: 0.75, strokeStyle: 'solid', zIndex: 5 });
+      l.setMap(kk.map); return l;
+    });
   }
 }
 // ------------------------------------------------------------------ long-press a spot: road view, nearby shops and their reviews
@@ -1747,6 +1792,7 @@ function pageBody(p) {
       c.members.forEach(function (m) {
         if (ui.tripFilter && ui.tripFilter !== m.id) return;
         m.trips.forEach(function (tr, i) { list.push({ m: m, i: i, tr: tr }); });
+        histMoves(c, m).forEach(function (tr) { list.push({ m: m, i: -2, tr: tr }); });
         if (m.isMe && S.myTrip) list.push({ m: m, i: -1, tr: S.myTrip });
       });
       list.sort(function (a, b) { return b.tr.start - a.tr.start; });
@@ -1755,15 +1801,16 @@ function pageBody(p) {
       list.forEach(function (x) {
         var day = dayLabel(x.tr.start);
         if (day !== lastDay) { h += '<div class="section-title">' + esc(day) + '</div>'; lastDay = day; }
-        var live = x.i < 0, end = live ? t : x.tr.end;
-        h += '<button class="trip-card" ' + (live ? '' : 'data-act="trip" data-m="' + x.m.id + '" data-i="' + x.i + '"') + '><canvas class="thumb" data-m="' + x.m.id + '" data-i="' + x.i + '"></canvas>' +
-          '<div class="grow"><div class="name">' + esc(x.tr.from) + ' → ' + esc(live ? '…' : x.tr.to) + '</div><div class="sub">' + esc(fmt('time').format(new Date(x.tr.start * 1000))) + ' · ' + fmtDist(x.tr.dist) + ' · ' + esc(dur(end - x.tr.start)) + '</div>' +
+        var live = x.i === -1, hm = x.i === -2, end = live ? t : x.tr.end, key = hm ? ' data-h="' + x.tr.start + '"' : '';
+        var kind = hm ? (x.tr.car ? T('carLbl') : T('walkLbl')) : T('carLbl');
+        h += '<button class="trip-card" ' + (live ? '' : 'data-act="trip" data-m="' + x.m.id + '" data-i="' + x.i + '"' + key) + '><canvas class="thumb" data-m="' + x.m.id + '" data-i="' + x.i + '"' + key + '></canvas>' +
+          '<div class="grow"><div class="name">' + esc(x.tr.from) + ' → ' + esc(live ? '…' : x.tr.to) + '</div><div class="sub">' + esc(fmt('time').format(new Date(x.tr.start * 1000))) + ' · ' + esc(kind) + ' · ' + fmtDist(x.tr.dist) + ' · ' + esc(dur(end - x.tr.start)) + '</div>' +
           (live ? '<div style="margin-top:6px"><span class="chip">' + esc(T('tripLive')) + '</span></div>' : '') + '</div>' + avHtml(x.m, 'sm') + '</button>';
       });
       break;
     }
     case 'trip': {
-      var m = memberById(c, p.arg.m), tr = m && m.trips[p.arg.i];
+      var m = memberById(c, p.arg.m), tr = m && (p.arg.h != null ? moveAt(c, m, p.arg.h) : m.trips[p.arg.i]);
       if (!tr) return '<div class="empty">' + esc(T('tripNotFound')) + '</div>';
       h += '<div class="card"><div class="name" style="font-size:18px">' + esc(tr.from) + ' → ' + esc(tr.to) + '</div><div class="muted">' + esc(clock(tr.start)) + ' – ' + esc(clock(tr.end)) + '</div>' +
         '<canvas class="big" id="trip-canvas"></canvas><div class="stat-grid"><div class="stat"><b>' + fmtDist(tr.dist) + '</b><span>' + esc(T('distance')) + '</span></div><div class="stat"><b>' +
@@ -1868,10 +1915,10 @@ function drawRoute(cv, path, color) {
 function afterPage(p) {
   var c = circle(), accent = isDark ? '#3BB58F' : '#1F8A6B';
   if (p.name === 'trips') document.querySelectorAll('canvas.thumb').forEach(function (cv) {
-    var m = memberById(c, Number(cv.getAttribute('data-m'))), i = Number(cv.getAttribute('data-i'));
-    var tr = m && (i < 0 ? S.myTrip : m.trips[i]); if (tr) drawRoute(cv, tr.path, accent);
+    var m = memberById(c, Number(cv.getAttribute('data-m'))), i = Number(cv.getAttribute('data-i')), hk = cv.getAttribute('data-h');
+    var tr = m && (hk ? moveAt(c, m, Number(hk)) : i < 0 ? S.myTrip : m.trips[i]); if (tr) drawRoute(cv, tr.path, accent);
   });
-  if (p.name === 'trip') { var m = memberById(c, p.arg.m), tr = m && m.trips[p.arg.i]; if (tr) drawRoute($('trip-canvas'), tr.path, accent); }
+  if (p.name === 'trip') { var m = memberById(c, p.arg.m), tr = m && (p.arg.h != null ? moveAt(c, m, p.arg.h) : m.trips[p.arg.i]); if (tr) drawRoute($('trip-canvas'), tr.path, accent); }
 }
 function renderChat() {
   var c = circle(), body = $('chat-body'); if (!body) return;
@@ -2027,7 +2074,7 @@ document.addEventListener('click', function (e) {
     case 'save-name': { var nn = ($('tm-text').value || '').trim(); S.meName = nn; closeModal(); save(); renderAll(); break; }
     case 'back': closePage(); break;
     case 'sub': openPage(a.getAttribute('data-page')); break;
-    case 'trip': { var ti = Number(a.getAttribute('data-i')); if (ti >= 0) openPage('trip', { m: Number(a.getAttribute('data-m')), i: ti }); break; }
+    case 'trip': { var ti = Number(a.getAttribute('data-i')), th = a.getAttribute('data-h'); if (th) openPage('trip', { m: Number(a.getAttribute('data-m')), h: Number(th) }); else if (ti >= 0) openPage('trip', { m: Number(a.getAttribute('data-m')), i: ti }); break; }
     case 'trip-filter': ui.tripFilter = id || 0; renderPage(); break;
     case 'inbox-seg': ui.inboxSeg = a.getAttribute('data-v'); lastPageKey = 'inbox-seg'; renderPage(); break;
     case 'checkin': checkIn(); break;
