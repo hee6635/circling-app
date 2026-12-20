@@ -217,19 +217,67 @@ function photoImg(m) {
   return im.complete && im.naturalWidth ? im : null;
 }
 /** Square crop from the middle of the picture, 192 px, JPEG: small enough to keep in the phone and send later. */
+/** Photo editor: drag to place, slider or two fingers to zoom; saved as a 256 px circle-ready square. */
+var crop = null, CROP = 560;
 function pickPhoto(file) {
   if (!file) return;
   var url = URL.createObjectURL(file), im = new Image();
-  im.onload = function () {
-    var s = Math.min(im.naturalWidth, im.naturalHeight), cv = document.createElement('canvas'); cv.width = cv.height = 192;
-    cv.getContext('2d').drawImage(im, (im.naturalWidth - s) / 2, (im.naturalHeight - s) / 2, s, s, 0, 0, 192, 192);
-    URL.revokeObjectURL(url);
-    S.mePhoto = cv.toDataURL('image/jpeg', 0.85); save(); closeModal(); renderAll(); map.dirty = true; toast(T('photoSaved'));
-  };
+  im.onload = function () { openCrop(im, url); };
   im.onerror = function () { URL.revokeObjectURL(url); toast(T('photoFail')); };
   im.src = url;
 }
-function initial(m) { var n = dispName(m); return n ? n.charAt(0).toUpperCase() : '?'; }
+function openCrop(im, url, fit) {
+  crop = { im: im, url: url, z: fit ? fit.z : 1, ox: fit ? fit.ox * CROP : 0, oy: fit ? fit.oy * CROP : 0, pts: {}, pinch: 0 };
+  openModal('<h2>' + esc(T('fitPhoto')) + '</h2><div class="crop"><canvas id="crop-cv" width="' + CROP + '" height="' + CROP + '"></canvas></div>' +
+    '<input type="range" id="crop-zoom" min="1" max="4" step="0.01" value="1" aria-label="zoom">' +
+    '<div class="muted" style="text-align:center;margin:2px 0 12px">' + esc(T('fitPhotoHint')) + '</div>' +
+    '<button class="btn wide primary" data-act="crop-save">' + esc(T('save')) + '</button>' +
+    '<button class="btn wide text" data-act="close-modal" style="margin-top:4px">' + esc(T('cancel')) + '</button>');
+  var cv = $('crop-cv'), zs = $('crop-zoom');
+  function scaleOf() { return CROP / Math.min(im.naturalWidth, im.naturalHeight) * crop.z; }
+  function clampPos() {
+    var s = scaleOf(), mx = Math.max(0, (im.naturalWidth * s - CROP) / 2), my = Math.max(0, (im.naturalHeight * s - CROP) / 2);
+    crop.ox = clamp(crop.ox, -mx, mx); crop.oy = clamp(crop.oy, -my, my);
+  }
+  crop.draw = function (g, size) {
+    var k = size / CROP, s = scaleOf() * k, w = im.naturalWidth * s, h = im.naturalHeight * s;
+    g.fillStyle = '#000'; g.fillRect(0, 0, size, size);
+    g.drawImage(im, size / 2 - w / 2 + crop.ox * k, size / 2 - h / 2 + crop.oy * k, w, h);
+  };
+  function paint() { clampPos(); crop.draw(cv.getContext('2d'), CROP); zs.value = crop.z; }
+  function setZoom(z) { crop.z = clamp(z, 1, 4); paint(); }
+  zs.addEventListener('input', function () { setZoom(+zs.value); });
+  cv.addEventListener('wheel', function (e) { e.preventDefault(); setZoom(crop.z * (e.deltaY < 0 ? 1.08 : 1 / 1.08)); }, { passive: false });
+  cv.addEventListener('pointerdown', function (e) { cv.setPointerCapture(e.pointerId); crop.pts[e.pointerId] = [e.clientX, e.clientY]; crop.pinch = 0; e.stopPropagation(); });
+  cv.addEventListener('pointermove', function (e) {
+    var p = crop.pts[e.pointerId]; if (!p) return; e.stopPropagation();
+    var ids = Object.keys(crop.pts), ratio = CROP / cv.getBoundingClientRect().width;
+    if (ids.length >= 2) {
+      var o = crop.pts[ids[0] == e.pointerId ? ids[1] : ids[0]], d = Math.hypot(e.clientX - o[0], e.clientY - o[1]);
+      if (crop.pinch) setZoom(crop.z * d / crop.pinch);
+      crop.pinch = d;
+    } else { crop.ox += (e.clientX - p[0]) * ratio; crop.oy += (e.clientY - p[1]) * ratio; paint(); }
+    crop.pts[e.pointerId] = [e.clientX, e.clientY];
+  });
+  function up(e) { delete crop.pts[e.pointerId]; crop.pinch = 0; }
+  cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+  paint();
+}
+function saveCrop() {
+  if (!crop) return;
+  var out = document.createElement('canvas'); out.width = out.height = 256;
+  crop.draw(out.getContext('2d'), 256);
+  if (crop.url) {   // a new picture: keep a 1024 px copy so it can be re-fitted later without losing the edges
+    var im = crop.im, k = Math.min(1, 1024 / Math.max(im.naturalWidth, im.naturalHeight)), src = document.createElement('canvas');
+    src.width = Math.round(im.naturalWidth * k); src.height = Math.round(im.naturalHeight * k);
+    src.getContext('2d').drawImage(im, 0, 0, src.width, src.height);
+    S.mePhotoSrc = src.toDataURL('image/jpeg', 0.85); URL.revokeObjectURL(crop.url);
+  }
+  S.mePhotoFit = { z: crop.z, ox: crop.ox / CROP, oy: crop.oy / CROP };
+  crop = null;
+  S.mePhoto = out.toDataURL('image/jpeg', 0.88); save(); closeModal(); renderAll(); map.dirty = true;
+  kk.placeSig = ''; toast(T('photoSaved'));
+}function initial(m) { var n = dispName(m); return n ? n.charAt(0).toUpperCase() : '?'; }
 
 function newMember(isMe, color, lat, lon, t) {
   return { id: nid(), name: '', isMe: !!isMe, color: color, lat: lat, lon: lon, shownLat: lat, shownLon: lon, battery: -1, charging: false, sharing: true,
@@ -766,30 +814,39 @@ function drawPlace(p, highlight, occupied) {
 }
 function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 /** A person: face centered on their spot, a soft halo around it and their name under it. */
+/** A person: a photo pin (face in a white bubble pointing at their spot), their name above it. */
+var PIN = { r: 27, rSel: 31, gap: 13 };
+function pinCenter(y, selected) { var r = selected ? PIN.rSel : PIN.r; return y - r - 3.5 - PIN.gap; }
 function drawAvatar(x, y, m, selected) {
-  var r = selected ? 22 : 19;
-  ctx.beginPath(); ctx.arc(x, y, r + 17, 0, Math.PI * 2); ctx.fillStyle = accentRgb(selected ? 0.16 : 0.1); ctx.fill();
-  ctx.beginPath(); ctx.arc(x, y, r + 9, 0, Math.PI * 2); ctx.fillStyle = accentRgb(selected ? 0.3 : 0.2); ctx.fill();
-  ctx.beginPath(); ctx.arc(x, y, r + 3.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.shadowColor = 'rgba(0,0,0,.22)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2; ctx.fill();
-  ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = m.color; ctx.fill();
+  var r = selected ? PIN.rSel : PIN.r, cy = pinCenter(y, selected), R = r + 3.5;
+  // the spot itself
+  ctx.beginPath(); ctx.arc(x, y, selected ? 16 : 13, 0, Math.PI * 2); ctx.fillStyle = accentRgb(selected ? 0.22 : 0.15); ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, 3.8, 0, Math.PI * 2); ctx.fillStyle = accentRgb(1); ctx.fill();
+  // white bubble with a point
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.28)'; ctx.shadowBlur = 12; ctx.shadowOffsetY = 3;
+  ctx.beginPath(); ctx.arc(x, cy, R, Math.PI * 0.62, Math.PI * 2.38);
+  ctx.lineTo(x, y - 6); ctx.closePath(); ctx.fillStyle = '#fff'; ctx.fill(); ctx.restore();
+  // face
+  ctx.beginPath(); ctx.arc(x, cy, r, 0, Math.PI * 2); ctx.fillStyle = m.color; ctx.fill();
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   var pic = photoImg(m);
-  if (pic) { ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip(); ctx.drawImage(pic, x - r, y - r, r * 2, r * 2); ctx.restore(); }
-  else { ctx.fillStyle = '#fff'; ctx.font = '700 ' + Math.round(r * 0.9) + 'px Pretendard, sans-serif'; ctx.fillText(initial(m), x, y + 1); }
-  var name = dispName(m); ctx.font = '700 11.5px Pretendard, sans-serif';
-  var tw = ctx.measureText(name).width + 14, ty = y + r + 6;
-  roundRect(x - tw / 2, ty, tw, 19, 9.5); ctx.fillStyle = isDark ? '#22302B' : '#fff'; ctx.shadowColor = 'rgba(0,0,0,.15)'; ctx.shadowBlur = 4; ctx.fill(); ctx.shadowBlur = 0;
-  ctx.fillStyle = isDark ? '#E8EEEB' : '#17212B'; ctx.fillText(name, x, ty + 10);
+  if (pic) { ctx.save(); ctx.beginPath(); ctx.arc(x, cy, r, 0, Math.PI * 2); ctx.clip(); ctx.drawImage(pic, x - r, cy - r, r * 2, r * 2); ctx.restore(); }
+  else { ctx.fillStyle = '#fff'; ctx.font = '700 ' + Math.round(r * 0.85) + 'px Pretendard, sans-serif'; ctx.fillText(initial(m), x, cy + 1); }
+  if (selected) { ctx.beginPath(); ctx.arc(x, cy, R + 1.5, 0, Math.PI * 2); ctx.lineWidth = 2.5; ctx.strokeStyle = accentRgb(1); ctx.stroke(); }
+  // name above
+  var name = dispName(m); ctx.font = '700 12px Pretendard, sans-serif';
+  var tw = ctx.measureText(name).width + 16, ty = cy - R - 26;
+  roundRect(x - tw / 2, ty, tw, 21, 10.5); ctx.fillStyle = isDark ? '#22302B' : '#fff'; ctx.shadowColor = 'rgba(0,0,0,.15)'; ctx.shadowBlur = 4; ctx.fill(); ctx.shadowBlur = 0;
+  ctx.fillStyle = isDark ? '#E8EEEB' : '#17212B'; ctx.fillText(name, x, ty + 11);
   if (m.mode === 'drive') {
     var kmh = m.isMe ? myKmh() : m.speed * 3.6, label = units() === 'mi' ? Math.round(kmh / 1.609) : Math.round(kmh);
-    ctx.beginPath(); ctx.arc(x + r * 0.85, y - r * 0.75, 10, 0, Math.PI * 2); ctx.fillStyle = '#17212B'; ctx.fill();
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.fillText(String(label), x + r * 0.85, y - r * 0.75 + 0.5);
+    ctx.beginPath(); ctx.arc(x + R * 0.78, cy - R * 0.7, 11, 0, Math.PI * 2); ctx.fillStyle = '#17212B'; ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 10px sans-serif'; ctx.fillText(String(label), x + R * 0.78, cy - R * 0.7 + 0.5);
   }
-  if (!m.sharing) { ctx.beginPath(); ctx.arc(x - r * 0.85, y - r * 0.75, 9, 0, Math.PI * 2); ctx.fillStyle = '#6B7680'; ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.fillText('Ⅱ', x - r * 0.85, y - r * 0.75 + 0.5); }
-  return [x, y];
-}
-function drawTrail(m) {
+  if (!m.sharing) { ctx.beginPath(); ctx.arc(x - R * 0.78, cy - R * 0.7, 10, 0, Math.PI * 2); ctx.fillStyle = '#6B7680'; ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.fillText('Ⅱ', x - R * 0.78, cy - R * 0.7 + 0.5); }
+  return [x, cy];
+}function drawTrail(m) {
   if (!m.history || m.history.length < 2) return;
   ctx.beginPath();
   m.history.forEach(function (h, i) { var s = toScreen(h[1], h[2]); if (i) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]); });
@@ -800,7 +857,7 @@ var hitAvatars = [];
 function spread(c, m) {
   if (m.mode !== 'stay' || !m.atPlace) return 0;
   var group = c.members.filter(function (x) { return x.mode === 'stay' && x.atPlace === m.atPlace; });
-  var k = group.indexOf(m); return (k - (group.length - 1) / 2) * 52;
+  var k = group.indexOf(m); return (k - (group.length - 1) / 2) * 70;
 }
 function followStep() {
   if (!map.follow || !S.seeded) return;
@@ -852,7 +909,7 @@ function fitAll() {
 function onMapTap(x, y) {
   if (!S.seeded || ui.adding) return;
   closeCircleMenu();
-  var best = null, bd = 32;
+  var best = null, bd = 38;
   hitAvatars.forEach(function (h) { var d = Math.hypot(h.x - x, h.y - y); if (d < bd) { bd = d; best = h.id; } });
   if (best) { selectMember(best); return; }
   var c = circle();
@@ -958,12 +1015,13 @@ function kakaoSync() {
 
 // people, places, circles and the trail as Kakao objects (they move with the map natively)
 function avatarHtml(m, selected, dx) {
-  var kmh = m.isMe ? myKmh() : m.speed * 3.6, spd = units() === 'mi' ? Math.round(kmh / 1.609) : Math.round(kmh);
+  var kmh = m.isMe ? myKmh() : m.speed * 3.6, spd = units() === 'mi' ? Math.round(kmh / 1.609) : Math.round(kmh), p = photoOf(m);
   return '<div class="k-av' + (selected ? ' sel' : '') + '" style="--c:' + m.color + ';transform:translateX(' + dx + 'px)">' +
-    (photoOf(m) ? '<div class="face" style="background-image:url(' + photoOf(m) + ')"></div>' : '<div class="face">' + esc(initial(m)) + '</div>') + '<div class="nm">' + esc(dispName(m)) + '</div>' +
-    (m.mode === 'drive' ? '<div class="spd">' + spd + '</div>' : '') + (!m.sharing ? '<div class="paused">Ⅱ</div>' : '') + '</div>';
-}
-function kakaoOverlays() {
+    '<div class="nm">' + esc(dispName(m)) + '</div>' +
+    '<div class="bubble">' + (p ? '<div class="face" style="background-image:url(' + p + ')"></div>' : '<div class="face">' + esc(initial(m)) + '</div>') +
+    (m.mode === 'drive' ? '<div class="spd">' + spd + '</div>' : '') + (!m.sharing ? '<div class="paused">Ⅱ</div>' : '') + '</div>' +
+    '<div class="tip"></div><div class="dot"></div></div>';
+}function kakaoOverlays() {
   var c = circle(), seen = {};
   // people
   c.members.forEach(function (m) {
@@ -973,7 +1031,7 @@ function kakaoOverlays() {
       if (o) o.ov.setMap(null);
       var el = document.createElement('div'); el.innerHTML = html; var node = el.firstChild;
       node.addEventListener('click', function (e) { e.stopPropagation(); selectMember(m.id); });
-      o = kk.avatars[m.id] = { html: html, ov: new kakao.maps.CustomOverlay({ content: node, xAnchor: 0.5, yAnchor: 0.5, zIndex: sel ? 30 : 20, clickable: true }), at: null };
+      o = kk.avatars[m.id] = { html: html, ov: new kakao.maps.CustomOverlay({ content: node, xAnchor: 0.5, yAnchor: 1, zIndex: sel ? 30 : 20, clickable: true }), at: null };
       o.ov.setMap(kk.map);
     }
     if (!o.at || o.at[0] !== m.shownLat || o.at[1] !== m.shownLon) { o.at = [m.shownLat, m.shownLon]; o.ov.setPosition(new kakao.maps.LatLng(m.shownLat, m.shownLon)); }
@@ -1485,12 +1543,15 @@ document.addEventListener('click', function (e) {
       openModal('<div class="profile-pick">' + (mm ? avHtml(mm, 'lg') : '') + '<h2>' + esc(S.meName || T('me')) + '</h2></div>' +
         '<button class="btn wide" data-act="edit-name">' + esc(T('changeName')) + '</button>' +
         '<button class="btn wide" data-act="pick-photo" style="margin-top:8px">' + esc(T(S.mePhoto ? 'changePhoto' : 'addPhoto')) + '</button>' +
+        (S.mePhoto ? '<button class="btn wide" data-act="adjust-photo" style="margin-top:8px">' + esc(T('adjustPhoto')) + '</button>' : '') +
         (S.mePhoto ? '<button class="btn wide text danger" data-act="del-photo" style="margin-top:8px">' + esc(T('removePhoto')) + '</button>' : '') +
         '<button class="btn wide text" data-act="close-modal" style="margin-top:4px">' + esc(T('close')) + '</button>');
       break;
     }
     case 'pick-photo': { var fi = $('photo-input'); fi.value = ''; fi.click(); break; }
-    case 'del-photo': S.mePhoto = ''; save(); closeModal(); renderAll(); map.dirty = true; break;
+    case 'crop-save': saveCrop(); break;
+    case 'adjust-photo': { var ai = new Image(); ai.onload = function () { openCrop(ai, '', S.mePhotoSrc ? S.mePhotoFit : null); }; ai.src = S.mePhotoSrc || S.mePhoto; break; }
+    case 'del-photo': S.mePhotoSrc = ''; S.mePhotoFit = null; S.mePhoto = ''; save(); closeModal(); renderAll(); map.dirty = true; break;
     case 'edit-name': textModal(T('myName'), T('name'), S.meName, 'save-name'); break;
     case 'save-name': { var nn = ($('tm-text').value || '').trim(); S.meName = nn; closeModal(); save(); renderAll(); break; }
     case 'back': closePage(); break;
