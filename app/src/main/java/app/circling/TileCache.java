@@ -43,7 +43,8 @@ final class TileCache {
     }
 
     static boolean isTile(String url) {
-        return url != null && (url.startsWith(VECTOR_HOST) || TILE.matcher(url).matches());
+        // MapTiler (satellite) tiles are not stored: its terms limit offline copies, so the WebView loads them itself
+        return url != null && !url.startsWith("https://api.maptiler.com/") && (url.startsWith(VECTOR_HOST) || TILE.matcher(url).matches());
     }
 
     WebResourceResponse get(String url, boolean online) {
