@@ -1,0 +1,1158 @@
+'use strict';
+/* Circling (서클링) — family location app. Until the server step is added, only your own position
+   is real (phone GPS); circles, places, trips and alerts are kept on this phone. */
+(function () {
+
+var VERSION = '1.0';
+var R = {
+  DEFAULT_PLACE_RADIUS: 304.8,
+  MIN_MATCH_RADIUS: 76.2,
+  RADIUS_MIN: 76.2,
+  RADIUS_MAX: 3000,
+  BATT_LOW: 19,
+  BATT_MED: 49,
+  BATT_DEAD: 10,
+  BATT_DEAD_STALE: 7200,
+  DRIVE_KMH: 25,
+  STOP_KMH: 5,
+  TRIP_END_S: 300,
+  TRIP_MIN_M: 300,
+  HARD_BRAKE_MS2: 3.5,
+  CRUMB_S: 60,
+  CRUMB_M: 15
+};
+var DEFAULT_TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+var KINDS = [['home', 'kHome', '⌂'], ['school', 'kSchool', '✎'], ['work', 'kWork', '■'], ['shop', 'kShop', '◆'], ['gym', 'kGym', '▲'], ['other', 'kOther', '●']];
+var COLORS = ['#1F8A6B', '#E07A5F', '#3D7DD8', '#D9A23B', '#8E6CC9', '#D6597A', '#2BA3B5', '#7A8C3C'];
+var MI_COUNTRIES = ['US', 'GB', 'LR', 'MM'];
+var TZ_FALLBACK = {
+  'Asia/Seoul': [37.5665, 126.9780], 'Asia/Tokyo': [35.6812, 139.7671], 'Asia/Shanghai': [31.2304, 121.4737], 'Asia/Taipei': [25.0330, 121.5654],
+  'Asia/Hong_Kong': [22.3193, 114.1694], 'Asia/Singapore': [1.3521, 103.8198], 'Asia/Bangkok': [13.7563, 100.5018], 'Asia/Ho_Chi_Minh': [10.8231, 106.6297],
+  'Asia/Manila': [14.5995, 120.9842], 'Australia/Sydney': [-33.8688, 151.2093], 'Pacific/Honolulu': [21.3069, -157.8583],
+  'America/New_York': [40.7128, -74.0060], 'America/Chicago': [41.8781, -87.6298], 'America/Los_Angeles': [34.0522, -118.2437], 'America/Toronto': [43.6532, -79.3832],
+  'Europe/London': [51.5074, -0.1278], 'Europe/Paris': [48.8566, 2.3522], 'Europe/Berlin': [52.5200, 13.4050]
+};
+
+// ------------------------------------------------------------------ icons
+var ICONS = {
+  pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+  route: '<circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/>',
+  chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5z"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.8l1.6 2.3 2.8-.6.9 2.7 2.6 1.2-.6 2.8 1.9 2.1-1.9 2.1.6 2.8-2.6 1.2-.9 2.7-2.8-.6L12 21.2l-1.6-2.3-2.8.6-.9-2.7-2.6-1.2.6-2.8L2.8 12l1.9-2.1-.6-2.8 2.6-1.2.9-2.7 2.8.6z"/>',
+  check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  locate: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+  fit: '<path d="M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4"/>',
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  chev: '<path d="M9 5l7 7-7 7"/>',
+  down: '<path d="M6 9l6 6 6-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  car: '<path d="M5 16v2.5M19 16v2.5M4 16h16v-4l-2-5H6l-2 5z"/><path d="M7.5 13h.01M16.5 13h.01"/>',
+  userplus: '<circle cx="9" cy="8" r="3.5"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M19 8v6M16 11h6"/>',
+  pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  share: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/>',
+  bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  map: '<path d="M9 4L3 6.5v13L9 17l6 2.5 6-2.5v-13L15 6.5 9 4z"/><path d="M9 4v13M15 6.5v13"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  lock: '<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>',
+  shield: '<path d="M12 3l7.5 3v5.5c0 4.5-3.2 8.2-7.5 9.5-4.3-1.3-7.5-5-7.5-9.5V6z"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.5"/>',
+  nav: '<path d="M20 4L3.5 11l7 2.5 2.5 7z"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>'
+};
+function icon(name, cls) { return '<svg class="i ' + (cls || '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || '') + '</svg>'; }
+
+// ------------------------------------------------------------------ phone bridge
+var hasNative = typeof window.Android !== 'undefined';
+function call(fn) { try { return fn(); } catch (e) { return null; } }
+var N = {
+  notify: function (t, x, place) { if (hasNative) call(function () { Android.notify(t, x, !!place); }); },
+  vibrate: function (ms) { if (hasNative) call(function () { Android.vibrate(ms); }); else if (navigator.vibrate) navigator.vibrate(ms); },
+  share: function (t) { if (hasNative) call(function () { Android.share(t); }); else if (navigator.share) navigator.share({ text: t }).catch(function () { }); else toast(t); },
+  openMap: function (a, b, l) { if (hasNative) call(function () { Android.openMap(a, b, l); }); else window.open('https://www.google.com/maps/search/?api=1&query=' + a + ',' + b, '_blank'); },
+  requestLocation: function () { if (hasNative) call(function () { Android.requestLocation(); }); else browserGeo(); },
+  appSettings: function () { if (hasNative) call(function () { Android.openAppSettings(); }); },
+  safety: function () { if (hasNative) call(function () { Android.openSafetySettings(); }); else toast(T('phoneSosHint')); },
+  geocode: function (id, lat, lon) { if (hasNative) call(function () { Android.reverseGeocode(id, lat, lon, LANG); }); },
+  tileInfo: function () { if (!hasNative) return null; var s = call(function () { return Android.tileCacheInfo(); }); try { return s ? JSON.parse(s) : null; } catch (e) { return null; } },
+  clearTiles: function () { if (hasNative) call(function () { Android.clearTileCache(); }); }
+};
+
+// ------------------------------------------------------------------ language, units, theme
+var LANG = 'ko', L = window.I18N.ko;
+var sys = { dark: false, country: '' };
+try { sys.dark = window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { }
+function resolveLang() {
+  var l = S.lang;
+  if (l === 'auto') { var n = (navigator.language || 'en').toLowerCase(); l = n.indexOf('ko') === 0 ? 'ko' : n.indexOf('ja') === 0 ? 'ja' : 'en'; }
+  LANG = window.I18N[l] ? l : 'en'; L = window.I18N[LANG];
+  document.documentElement.lang = LANG; fmtCache = {};
+}
+function T(k, p) {
+  var s = L[k]; if (s == null) s = window.I18N.en[k]; if (s == null) return k;
+  if (p) s = String(s).replace(/\{(\w+)\}/g, function (m, n) { return p[n] != null ? p[n] : m; });
+  return s;
+}
+function who(m) { if (m.isMe) return LANG === 'ko' ? '내가' : LANG === 'ja' ? '自分' : 'You'; var n = dispName(m); return LANG === 'ko' ? n + '님이' : LANG === 'ja' ? n + 'さん' : n; }
+function whose(m) { if (m.isMe) return LANG === 'ko' ? '내' : LANG === 'ja' ? '自分' : 'Your'; var n = dispName(m); return LANG === 'ko' ? n + '님의' : LANG === 'ja' ? n + 'さん' : n + "'s"; }
+function regionFromLang() { var m = (navigator.language || '').match(/[-_]([A-Za-z]{2})$/); return m ? m[1].toUpperCase() : ''; }
+function autoUnits() { return MI_COUNTRIES.indexOf((sys.country || regionFromLang()).toUpperCase()) >= 0 ? 'mi' : 'km'; }
+function units() { return S.units === 'auto' ? autoUnits() : S.units; }
+var isDark = false;
+function applyTheme() {
+  isDark = S.theme === 'dark' || (S.theme === 'auto' && sys.dark);
+  document.documentElement.classList.toggle('dark', isDark); map.dirty = true;
+}
+var reduced = false;
+try { reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (e) { }
+
+// ------------------------------------------------------------------ helpers
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function now() { return Date.now() / 1000; }
+function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+function rad(d) { return d * Math.PI / 180; }
+function dist(aLat, aLon, bLat, bLon) {
+  var dLat = rad(bLat - aLat), dLon = rad(bLon - aLon);
+  var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(rad(aLat)) * Math.cos(rad(bLat)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+  return 6371008.8 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+var fmtCache = {};
+function fmt(kind) {
+  if (fmtCache[kind]) return fmtCache[kind];
+  var o = kind === 'time' ? { hour: 'numeric', minute: '2-digit' } : kind === 'date' ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', weekday: 'short' };
+  try { fmtCache[kind] = new Intl.DateTimeFormat(LANG, o); } catch (e) { fmtCache[kind] = new Intl.DateTimeFormat('en', o); }
+  return fmtCache[kind];
+}
+function sameDay(a, b) { return a.toDateString() === b.toDateString(); }
+function clock(t) { var d = new Date(t * 1000), s = fmt('time').format(d); return sameDay(d, new Date()) ? s : fmt('date').format(d) + ' ' + s; }
+function dayLabel(t) {
+  var d = new Date(t * 1000), td = new Date(), y = new Date(Date.now() - 86400000);
+  return sameDay(d, td) ? T('todayH') : sameDay(d, y) ? T('yesterdayH') : fmt('day').format(d);
+}
+function dur(s) { var m = Math.max(1, Math.round(s / 60)); return m < 60 ? T('minutes', { n: m }) : T('hoursMin', { h: Math.floor(m / 60), m: m % 60 }); }
+function fmtDist(m) {
+  if (units() === 'mi') { var mi = m / 1609.344; return mi < 0.1 ? Math.round(m * 3.28084) + ' ft' : mi.toFixed(1) + ' mi'; }
+  return m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(1) + ' km';
+}
+function fmtSpeed(kmh) { return units() === 'mi' ? Math.round(kmh / 1.609344) + ' mph' : Math.round(kmh) + ' km/h'; }
+function fmtBytes(b) { return b < 1048576 ? Math.round(b / 1024) + ' KB' : Math.round(b / 1048576) + ' MB'; }
+function kindOf(k) { for (var i = 0; i < KINDS.length; i++) if (KINDS[i][0] === k) return KINDS[i]; return KINDS[5]; }
+function code6() { var ch = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789', s = ''; for (var i = 0; i < 6; i++) { if (i === 3) s += '-'; s += ch[Math.floor(Math.random() * ch.length)]; } return s; }
+var toastTimer = null;
+function toast(t) {
+  var el = $('toast'); el.textContent = t; el.classList.remove('hidden'); el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
+  clearTimeout(toastTimer); toastTimer = setTimeout(function () { el.classList.add('hidden'); }, 2600);
+}
+function fallbackSpot() {
+  var tz = ''; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { }
+  var p = TZ_FALLBACK[tz];
+  if (!p) { var l = (navigator.language || '').toLowerCase(); p = l.indexOf('ja') === 0 ? TZ_FALLBACK['Asia/Tokyo'] : l.indexOf('ko') === 0 ? TZ_FALLBACK['Asia/Seoul'] : TZ_FALLBACK['Europe/London']; }
+  return { lat: p[0], lon: p[1] };
+}
+
+// ------------------------------------------------------------------ rules
+function placeAt(lat, lon, places) {
+  var best = null, bd = Infinity;
+  for (var i = 0; i < places.length; i++) {
+    var p = places[i], r = Math.max(p.radius > 0 ? p.radius : R.DEFAULT_PLACE_RADIUS, R.MIN_MATCH_RADIUS), d = dist(lat, lon, p.lat, p.lon);
+    if (d <= r && d < bd) { bd = d; best = p.id; }
+  }
+  return best;
+}
+function batteryBucket(level, charging) {
+  if (level == null || level < 0) return null;
+  if (charging) return 'chg';
+  if (level <= R.BATT_LOW) return 'low';
+  if (level <= R.BATT_MED) return 'med';
+  return 'high';
+}
+function batteryDead(level, lastSeen, t) { return level != null && level >= 0 && level < R.BATT_DEAD && t - lastSeen > R.BATT_DEAD_STALE; }
+function speedLimitKmh() { if (S.speedLimit) return S.speedLimit; return units() === 'mi' ? 70 * 1.609344 : 110; }
+
+// ------------------------------------------------------------------ state
+var KEY = 'circling.v1';
+var S = null;
+function defaults() {
+  return {
+    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE,
+    sharing: true, driveDetect: true, notif: { arrive: true, leave: true, battery: true, chat: true, speed: false, brake: false }, speedLimit: null,
+    origin: null, originFallback: true, seeded: false, gps: null, phoneBattery: -1, phoneCharging: false, myTrip: null, addr: {}, lastTick: now(), lastPrune: 0
+  };
+}
+function load() { try { var s = JSON.parse(localStorage.getItem(KEY)); return s && s.v === 1 ? s : null; } catch (e) { return null; } }
+function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { } }
+function nid() { return S.nextId++; }
+function circle() { return S.circles[S.active] || S.circles[0]; }
+function memberById(c, id) { for (var i = 0; i < c.members.length; i++) if (c.members[i].id === id) return c.members[i]; return null; }
+function placeById(c, id) { for (var i = 0; i < c.places.length; i++) if (c.places[i].id === id) return c.places[i]; return null; }
+function me(c) { for (var i = 0; i < c.members.length; i++) if (c.members[i].isMe) return c.members[i]; return null; }
+function dispName(m) { return m.isMe ? (S.meName || T('me')) : m.name; }
+function initial(m) { var n = dispName(m); return n ? n.charAt(0).toUpperCase() : '?'; }
+
+function newMember(isMe, color, lat, lon, t) {
+  return { id: nid(), name: '', isMe: !!isMe, color: color, lat: lat, lon: lon, shownLat: lat, shownLon: lon, battery: -1, charging: false, sharing: true,
+    lastSeen: t, since: t, atPlace: null, speed: 0, mode: 'stay', history: [[t, lat, lon, 0]], stops: [], trips: [], lowSent: false, lastCrumb: t };
+}
+function newPlace(name, kind, lat, lon, radius, arrive, leave) { return { id: nid(), name: name, kind: kind, lat: lat, lon: lon, radius: radius, arrive: arrive !== false, leave: leave !== false }; }
+function newCircle(name) { return { id: nid(), name: name, code: code6(), members: [], places: [], events: [], messages: [], unread: 0, chatUnread: 0 }; }
+function makeCircle(name) {
+  var c = newCircle(name), t = now(), o = S.gps || S.origin || fallbackSpot();
+  var m = newMember(true, COLORS[0], o.lat, o.lon, t); m.battery = S.phoneBattery;
+  c.members.push(m); m.stops.push({ label: '', lat: o.lat, lon: o.lon, start: t, end: null });
+  S.circles.push(c); return c;
+}
+/** First run: one empty circle with only you in it. */
+function seed(lat, lon, fallback) {
+  S.origin = { lat: lat, lon: lon }; S.originFallback = !!fallback; S.seeded = true;
+  S.circles = []; makeCircle(T('myFamily')); S.active = 0; save();
+}
+
+// ------------------------------------------------------------------ addresses (phone geocoder)
+var addrReq = {}, addrTried = {}, addrSeq = 1;
+function addrKey(lat, lon) { return lat.toFixed(3) + ',' + lon.toFixed(3); }
+function addrOf(lat, lon) {
+  var k = addrKey(lat, lon);
+  if (S.addr[k]) return S.addr[k];
+  if (hasNative && (!addrTried[k] || Date.now() - addrTried[k] > 600000)) { addrTried[k] = Date.now(); var id = addrSeq++; addrReq[id] = k; N.geocode(id, lat, lon); }
+  return approxAddress(lat, lon);
+}
+function approxAddress(lat, lon) {
+  if (!S.origin) return T('unknownPlace');
+  var d = dist(S.origin.lat, S.origin.lon, lat, lon);
+  if (d < 60) return T('nearStart');
+  var dy = (lat - S.origin.lat) * 111320, dx = (lon - S.origin.lon) * 111320 * Math.cos(rad(lat));
+  var ang = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
+  return T('dirFromStart', { dir: L.dirs[Math.round(ang / 45) % 8], d: fmtDist(d) });
+}
+function whereLabel(c, m) {
+  if (m.atPlace) { var p = placeById(c, m.atPlace); if (p) return p.name; }
+  return addrOf(m.shownLat, m.shownLon);
+}
+function stopLabel(c, s) { return s.label || (s.lat != null ? addrOf(s.lat, s.lon) : T('unknownPlace')); }
+
+// ------------------------------------------------------------------ events & notifications
+var bannerTimer = null;
+var KIND_NOTIF = { arrive: 'arrive', leave: 'leave', battery: 'battery', speed: 'speed', brake: 'brake', checkin: 'arrive', chat: 'chat' };
+var KIND_COLOR = { arrive: '#1F8A6B', leave: '#3D7DD8', battery: '#D9902B', speed: '#E07A5F', brake: '#E07A5F', checkin: '#1F8A6B', place: '#8A9690', join: '#8A9690', chat: '#1F8A6B' };
+/** self: an event about you, shown in the app but not as a phone notification. */
+function pushEvent(c, kind, memberId, text, self) {
+  c.events.push({ t: now(), kind: kind, member: memberId, text: text });
+  if (c.events.length > 400) c.events.splice(0, c.events.length - 400);
+  var key = KIND_NOTIF[kind];
+  if (key && S.notif[key] === false) return;
+  if (c === circle()) { c.unread++; showBanner(text, KIND_COLOR[kind]); updateBadges(); }
+  if (!self && (document.hidden || c !== circle())) N.notify(c.name, text, kind === 'arrive' || kind === 'leave');
+}
+function showBanner(text, color) {
+  var b = $('banner'); b.innerHTML = '<i style="background:' + (color || 'var(--accent)') + '"></i><span>' + esc(text) + '</span>';
+  b.classList.remove('hidden'); b.style.animation = 'none'; void b.offsetWidth; b.style.animation = '';
+  clearTimeout(bannerTimer); bannerTimer = setTimeout(function () { b.classList.add('hidden'); }, 4000);
+}
+function updateBadges() {
+  var total = 0; S.circles.forEach(function (c) { total += (c.unread || 0) + (c.chatUnread || 0); });
+  var b = $('inbox-badge'); b.textContent = total > 99 ? '99+' : total; b.classList.toggle('hidden', !total);
+}
+
+// ------------------------------------------------------------------ my position (GPS)
+var gotFix = false, drvCount = 0, stopSince = null, permissionOk = true, online = true;
+function myKmh() { return S.gps && now() - S.gps.time < 30 ? Math.max(0, S.gps.speed) * 3.6 : 0; }
+function syncMe(t) {
+  var g = S.gps;
+  S.circles.forEach(function (c) {
+    var m = me(c); if (!m) return;
+    m.sharing = S.sharing; m.battery = S.phoneBattery; m.charging = S.phoneCharging;
+    if (g) { m.lat = g.lat; m.lon = g.lon; m.speed = Math.max(0, g.speed); if (S.sharing) { m.shownLat = g.lat; m.shownLon = g.lon; m.lastSeen = g.time; } }
+    m.mode = S.myTrip && myKmh() >= R.DRIVE_KMH ? 'drive' : (myKmh() >= 2 ? 'walk' : 'stay');
+  });
+}
+function bookkeep(m, c, t) {
+  if (m.battery >= 0 && m.battery <= R.BATT_LOW && !m.lowSent && !m.charging) {
+    m.lowSent = true; pushEvent(c, 'battery', m.id, T('evBattery', { whose: whose(m), n: Math.round(m.battery) }), m.isMe);
+  }
+  if (m.battery > R.BATT_LOW + 5 || m.charging) m.lowSent = false;
+  var nowAt = placeAt(m.shownLat, m.shownLon, c.places);
+  if (nowAt !== m.atPlace) {
+    var old = m.atPlace && placeById(c, m.atPlace), neu = nowAt && placeById(c, nowAt);
+    if (old && old.leave) pushEvent(c, 'leave', m.id, T('evLeave', { who: who(m), p: old.name }), m.isMe);
+    if (neu && neu.arrive) pushEvent(c, 'arrive', m.id, T('evArrive', { who: who(m), p: neu.name }), m.isMe);
+    m.atPlace = nowAt; m.since = t;
+    var last = m.stops[m.stops.length - 1]; if (last && last.end == null) last.end = t;
+    if (neu) { m.stops.push({ label: neu.name, lat: neu.lat, lon: neu.lon, start: t, end: null }); if (m.stops.length > 200) m.stops.shift(); }
+  }
+  var moving = m.isMe ? myKmh() >= 2 : m.mode !== 'stay';
+  var lastStop = m.stops[m.stops.length - 1];
+  if (moving && !m.atPlace && lastStop && lastStop.end == null) lastStop.end = t;
+  if (!moving && !m.atPlace && (!lastStop || lastStop.end != null)) m.stops.push({ label: '', lat: m.shownLat, lon: m.shownLon, start: t, end: null });
+  if (t - m.lastCrumb >= R.CRUMB_S && m.sharing) {
+    m.lastCrumb = t;
+    var h = m.history[m.history.length - 1];
+    if (!h || dist(h[1], h[2], m.shownLat, m.shownLon) > R.CRUMB_M) { m.history.push([t, m.shownLat, m.shownLon, Math.round(m.isMe ? myKmh() : m.speed * 3.6)]); if (m.history.length > 5000) m.history.shift(); }
+  }
+}
+window.App = window.App || {};
+App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
+  var t = now(), first = !S.seeded;
+  if (first) seed(lat, lon, false);
+  else if (S.originFallback) { S.origin = { lat: lat, lon: lon }; S.originFallback = false; }
+  var prev = S.gps, spd = speed;
+  if (spd == null || spd < 0) spd = prev && t > prev.time ? dist(prev.lat, prev.lon, lat, lon) / (t - prev.time) : 0;
+  var accel = prev && t > prev.time ? (spd - prev.speed) / (t - prev.time) : 0;
+  S.gps = { lat: lat, lon: lon, acc: acc, speed: spd, alt: alt, time: t, provider: provider };
+  if (!gotFix) { gotFix = true; map.lat = lat; map.lon = lon; if (map.zoom < 13) map.zoom = 15; }
+  syncMe(t);
+  myDriving(spd * 3.6, accel, prev, t);
+  if (first) renderAll();
+  updateChips(); map.dirty = true;
+};
+App.onBattery = function (pct, charging) { S.phoneBattery = pct; S.phoneCharging = !!charging; };
+App.onPermission = function (ok) { permissionOk = !!ok; updateChips(); };
+App.onProviderOff = function () { updateChips(); };
+App.onResume = function () { tick(); };
+App.onPause = function () { save(); };
+App.onNetwork = function (on) {
+  var was = online; online = !!on;
+  if (online && !was) { Object.keys(map.tiles).forEach(function (k) { if (map.tiles[k].bad) delete map.tiles[k]; }); map.dirty = true; }
+  updateChips();
+};
+App.onSystem = function (dark, country) {
+  var unitsBefore = units(); sys.dark = !!dark; sys.country = country || '';
+  applyTheme(); if (units() !== unitsBefore) renderAll();
+};
+App.onAddress = function (id, text) {
+  var k = addrReq[id]; delete addrReq[id];
+  if (!k || !text) return;
+  S.addr[k] = text;
+  var keys = Object.keys(S.addr); if (keys.length > 400) keys.slice(0, keys.length - 400).forEach(function (x) { delete S.addr[x]; });
+  if (ui.tab === 'location') renderSheet();
+};
+
+function myDriving(kmh, accel, prev, t) {
+  if (!S.driveDetect) return;
+  var g = S.gps, c0 = circle(), m0 = c0 && me(c0);
+  if (kmh >= R.DRIVE_KMH) drvCount++; else drvCount = 0;
+  if (!S.myTrip && drvCount >= 2) {
+    S.myTrip = { start: t, end: t, from: m0 ? whereLabel(c0, m0) : '', to: '', dist: 0, top: 0, path: [[g.lat, g.lon]], speedSent: false };
+    toast(T('driveStarted'));
+  }
+  var tr = S.myTrip; if (!tr) return;
+  if (prev) tr.dist += dist(prev.lat, prev.lon, g.lat, g.lon);
+  tr.top = Math.max(tr.top, kmh);
+  var lp = tr.path[tr.path.length - 1];
+  if (tr.path.length < 4000 && (!lp || dist(lp[0], lp[1], g.lat, g.lon) > 10)) tr.path.push([g.lat, g.lon]);
+  if (m0 && S.notif.brake && accel <= -R.HARD_BRAKE_MS2 && prev && prev.speed * 3.6 >= R.DRIVE_KMH) pushEvent(c0, 'brake', m0.id, T('evBrake', { who: who(m0) }), true);
+  if (m0 && S.notif.speed && kmh >= speedLimitKmh() && !tr.speedSent) { tr.speedSent = true; pushEvent(c0, 'speed', m0.id, T('evSpeed', { who: who(m0), s: fmtSpeed(kmh) }), true); }
+  if (kmh < R.STOP_KMH) { if (stopSince == null) stopSince = t; if (t - stopSince >= R.TRIP_END_S) endMyTrip(t); }
+  else stopSince = null;
+}
+function endMyTrip(t) {
+  var tr = S.myTrip; if (!tr) return; S.myTrip = null; stopSince = null; drvCount = 0;
+  if (tr.dist < R.TRIP_MIN_M) return;
+  S.circles.forEach(function (c) {
+    var m = me(c); if (!m) return;
+    var copy = JSON.parse(JSON.stringify(tr)); copy.end = t;
+    var at = placeAt(m.lat, m.lon, c.places); copy.to = at ? placeById(c, at).name : addrOf(m.lat, m.lon);
+    if (!copy.from) copy.from = T('unknownPlace');
+    m.trips.push(copy); if (m.trips.length > 500) m.trips.shift();
+  });
+  toast(T('tripSaved', { d: fmtDist(tr.dist) })); save();
+}
+
+function browserGeo() {
+  if (!navigator.geolocation) return;
+  navigator.geolocation.watchPosition(function (p) {
+    App.onGps(p.coords.latitude, p.coords.longitude, p.coords.accuracy, p.coords.speed == null ? -1 : p.coords.speed, p.coords.altitude, p.timestamp, 'browser');
+  }, function (e) { if (e && e.code === 1) App.onPermission(false); }, { enableHighAccuracy: true, maximumAge: 5000 });
+}
+function updateChips() {
+  var net = $('net-chip');
+  if (!online) { net.textContent = T('offline'); net.className = 'float-chip offline'; } else net.className = 'float-chip hidden';
+  var chip = $('gps-chip'), txt = '';
+  if (!permissionOk) txt = T('gpsNeedPerm');
+  else if (!S.gps) txt = S.seeded ? T('gpsSearchingTemp') : T('gpsSearching');
+  else if (now() - S.gps.time > 120) txt = T('gpsWeak', { t: clock(S.gps.time) });
+  else if (!S.sharing) txt = T('sharingOff');
+  chip.textContent = txt; chip.classList.toggle('hidden', !txt);
+}
+
+// ------------------------------------------------------------------ housekeeping
+function prune(t) {
+  var cut = t - S.retention * 86400;
+  S.circles.forEach(function (c) {
+    c.events = c.events.filter(function (e) { return e.t >= cut; });
+    c.members.forEach(function (m) {
+      m.history = m.history.filter(function (h) { return h[0] >= cut; });
+      if (!m.history.length) m.history.push([t, m.shownLat, m.shownLon, 0]);
+      m.stops = m.stops.filter(function (s) { return (s.end == null ? t : s.end) >= cut; });
+      m.trips = m.trips.filter(function (tr) { return tr.end >= cut; });
+    });
+  });
+}
+function tick() {
+  if (!S.seeded) return;
+  var t = now(); S.lastTick = t;
+  syncMe(t);
+  S.circles.forEach(function (c) { c.members.forEach(function (m) { if (m.isMe) bookkeep(m, c, t); }); });
+  if (S.myTrip && S.gps && t - S.gps.time > 300) endMyTrip(t);
+  if (t - S.lastPrune > 60) { S.lastPrune = t; prune(t); }
+  map.dirty = true;
+  refreshUi();
+}
+
+// ------------------------------------------------------------------ map
+var map = { lat: 37.5665, lon: 126.978, zoom: 13.5, W: 0, H: 0, dpr: 1, dirty: true, tiles: {}, tileCount: 0, follow: null, trail: true, draft: null };
+var canvas = $('map'), ctx = canvas.getContext('2d');
+function lon2x(lon) { return (lon + 180) / 360; }
+function lat2y(lat) { var s = Math.sin(rad(clamp(lat, -85, 85))); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); }
+function x2lon(x) { return x * 360 - 180; }
+function y2lat(y) { var n = Math.PI - 2 * Math.PI * y; return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))); }
+function ws(z) { return 256 * Math.pow(2, z); }
+function toScreen(lat, lon) { var w = ws(map.zoom); return [map.W / 2 + (lon2x(lon) - lon2x(map.lon)) * w, map.H / 2 + (lat2y(lat) - lat2y(map.lat)) * w]; }
+function toLatLon(sx, sy) { var w = ws(map.zoom); return { lon: x2lon(lon2x(map.lon) + (sx - map.W / 2) / w), lat: y2lat(lat2y(map.lat) + (sy - map.H / 2) / w) }; }
+function mPerPx(lat) { return 156543.03392 * Math.cos(rad(lat)) / Math.pow(2, map.zoom); }
+function resize() {
+  map.dpr = window.devicePixelRatio || 1; map.W = canvas.clientWidth; map.H = canvas.clientHeight;
+  canvas.width = Math.round(map.W * map.dpr); canvas.height = Math.round(map.H * map.dpr); map.dirty = true;
+}
+function tileUrl(z, x, y) { return (S.tileUrl || DEFAULT_TILE).replace('{z}', z).replace('{x}', x).replace('{y}', y).replace('{s}', 'abc'.charAt((x + y) % 3)); }
+function tile(z, x, y) {
+  var k = z + '/' + x + '/' + y, t = map.tiles[k];
+  if (t) return t;
+  t = { img: new Image(), ok: false, bad: false };
+  t.img.onload = function () { t.ok = true; map.dirty = true; };
+  t.img.onerror = function () { t.bad = true; };
+  t.img.src = tileUrl(z, x, y);
+  map.tiles[k] = t; map.tileCount++;
+  if (map.tileCount > 400) { var keys = Object.keys(map.tiles); for (var i = 0; i < 150; i++) delete map.tiles[keys[i]]; map.tileCount = Object.keys(map.tiles).length; }
+  return t;
+}
+function drawTiles() {
+  ctx.fillStyle = isDark ? '#1A201E' : '#ECEFEA'; ctx.fillRect(0, 0, map.W, map.H);
+  if (isDark) ctx.filter = 'invert(1) hue-rotate(180deg) brightness(.92) contrast(.9) saturate(.6)';
+  var z = clamp(Math.round(map.zoom), 2, 19), sc = Math.pow(2, map.zoom - z), n = Math.pow(2, z);
+  var cx = lon2x(map.lon) * ws(z), cy = lat2y(map.lat) * ws(z);
+  var x0 = Math.floor((cx - map.W / 2 / sc) / 256), x1 = Math.floor((cx + map.W / 2 / sc) / 256);
+  var y0 = Math.floor((cy - map.H / 2 / sc) / 256), y1 = Math.floor((cy + map.H / 2 / sc) / 256), size = 256 * sc;
+  for (var tx = x0; tx <= x1; tx++) for (var ty = y0; ty <= y1; ty++) {
+    if (ty < 0 || ty >= n) continue;
+    var wx = ((tx % n) + n) % n, sx = map.W / 2 + (tx * 256 - cx) * sc, sy = map.H / 2 + (ty * 256 - cy) * sc;
+    var t = tile(z, wx, ty);
+    if (t.ok) { ctx.drawImage(t.img, sx, sy, size + 0.5, size + 0.5); continue; }
+    var p = z > 2 ? map.tiles[(z - 1) + '/' + (wx >> 1) + '/' + (ty >> 1)] : null;
+    if (p && p.ok) ctx.drawImage(p.img, (wx & 1) * 128, (ty & 1) * 128, 128, 128, sx, sy, size + 0.5, size + 0.5);
+  }
+  ctx.filter = 'none';
+}
+function accentRgb(a) { return isDark ? 'rgba(59,181,143,' + a + ')' : 'rgba(31,138,107,' + a + ')'; }
+function drawPlace(p, highlight) {
+  var s = toScreen(p.lat, p.lon), r = Math.max(p.radius, R.MIN_MATCH_RADIUS) / mPerPx(p.lat);
+  ctx.beginPath(); ctx.arc(s[0], s[1], r, 0, Math.PI * 2);
+  ctx.fillStyle = accentRgb(highlight ? 0.22 : 0.12); ctx.fill();
+  ctx.lineWidth = highlight ? 2.5 : 1.5; ctx.strokeStyle = accentRgb(0.8); ctx.stroke();
+  ctx.beginPath(); ctx.arc(s[0], s[1], 14, 0, Math.PI * 2); ctx.fillStyle = accentRgb(1); ctx.fill(); ctx.lineWidth = 2.5; ctx.strokeStyle = '#fff'; ctx.stroke();
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(kindOf(p.kind)[2], s[0], s[1] + 1);
+  if (map.zoom > 12) {
+    ctx.font = '700 12.5px Pretendard, sans-serif'; ctx.lineWidth = 3.5; ctx.strokeStyle = isDark ? 'rgba(17,24,22,.9)' : 'rgba(255,255,255,.95)';
+    ctx.strokeText(p.name, s[0], s[1] + 26); ctx.fillStyle = isDark ? '#E8EEEB' : '#17212B'; ctx.fillText(p.name, s[0], s[1] + 26);
+  }
+}
+function drawAvatar(x, y, m, selected) {
+  var r = selected ? 21 : 18, hy = y - r - 9;
+  ctx.beginPath(); ctx.moveTo(x - 7, y - 11); ctx.lineTo(x + 7, y - 11); ctx.lineTo(x, y); ctx.closePath(); ctx.fillStyle = '#fff'; ctx.fill();
+  ctx.beginPath(); ctx.arc(x, hy + 2, r + 4, 0, Math.PI * 2); ctx.fillStyle = 'rgba(0,0,0,0.16)'; ctx.fill();
+  ctx.beginPath(); ctx.arc(x, hy, r + 3.5, 0, Math.PI * 2); ctx.fillStyle = selected ? accentRgb(1) : '#fff'; ctx.fill();
+  ctx.beginPath(); ctx.arc(x, hy, r, 0, Math.PI * 2); ctx.fillStyle = m.color; ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.font = '700 ' + Math.round(r * 0.95) + 'px Pretendard, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(initial(m), x, hy + 1);
+  if (m.mode === 'drive') {
+    var kmh = m.isMe ? myKmh() : m.speed * 3.6, label = units() === 'mi' ? Math.round(kmh / 1.609) : Math.round(kmh);
+    ctx.beginPath(); ctx.arc(x + r * 0.85, hy + r * 0.8, 10, 0, Math.PI * 2); ctx.fillStyle = '#17212B'; ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.fillText(String(label), x + r * 0.85, hy + r * 0.8 + 0.5);
+  }
+  if (!m.sharing) { ctx.beginPath(); ctx.arc(x - r * 0.85, hy + r * 0.8, 9, 0, Math.PI * 2); ctx.fillStyle = '#6B7680'; ctx.fill(); ctx.fillStyle = '#fff'; ctx.font = 'bold 9px sans-serif'; ctx.fillText('Ⅱ', x - r * 0.85, hy + r * 0.8 + 0.5); }
+  return [x, hy];
+}
+function drawTrail(m) {
+  if (!m.history || m.history.length < 2) return;
+  ctx.beginPath();
+  m.history.forEach(function (h, i) { var s = toScreen(h[1], h[2]); if (i) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]); });
+  var e = toScreen(m.shownLat, m.shownLon); ctx.lineTo(e[0], e[1]);
+  ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.strokeStyle = m.color; ctx.globalAlpha = 0.75; ctx.stroke(); ctx.globalAlpha = 1;
+}
+var hitAvatars = [];
+function spread(c, m) {
+  if (m.mode !== 'stay' || !m.atPlace) return 0;
+  var group = c.members.filter(function (x) { return x.mode === 'stay' && x.atPlace === m.atPlace; });
+  var k = group.indexOf(m); return (k - (group.length - 1) / 2) * 44;
+}
+function drawMap() {
+  if (!map.W) return;
+  ctx.setTransform(map.dpr, 0, 0, map.dpr, 0, 0);
+  if (map.follow && S.seeded) { var fm = memberById(circle(), map.follow); if (fm) { map.lat = fm.shownLat; map.lon = fm.shownLon; } }
+  drawTiles();
+  if (!S.seeded) return;
+  var c = circle();
+  c.places.forEach(function (p) { if (!(map.draft && map.draft.id === p.id)) drawPlace(p, false); });
+  if (map.draft) drawPlace({ lat: map.draft.lat, lon: map.draft.lon, radius: map.draft.radius, name: map.draft.name || T('newPlace'), kind: map.draft.kind }, true);
+  var sel = ui.selected && memberById(c, ui.selected);
+  if (sel && map.trail) drawTrail(sel);
+  var mine = me(c);
+  if (mine && S.gps && S.gps.acc > 0) {
+    var ms = toScreen(mine.lat, mine.lon), ar = S.gps.acc / mPerPx(mine.lat);
+    if (ar > 6) { ctx.beginPath(); ctx.arc(ms[0], ms[1], ar, 0, Math.PI * 2); ctx.fillStyle = 'rgba(61,125,216,0.12)'; ctx.fill(); ctx.strokeStyle = 'rgba(61,125,216,0.4)'; ctx.lineWidth = 1; ctx.stroke(); }
+    ctx.beginPath(); ctx.arc(ms[0], ms[1], 6, 0, Math.PI * 2); ctx.fillStyle = '#3D7DD8'; ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  }
+  hitAvatars = [];
+  c.members.slice().sort(function (a, b) { return (a.id === ui.selected) - (b.id === ui.selected); }).forEach(function (m) {
+    var s = toScreen(m.shownLat, m.shownLon), h = drawAvatar(s[0] + spread(c, m), s[1], m, m.id === ui.selected);
+    hitAvatars.push({ id: m.id, x: h[0], y: h[1] });
+  });
+  ctx.font = '10px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+  var at = '© OpenStreetMap', tw = ctx.measureText(at).width, by = map.H - sheet.h;
+  ctx.fillStyle = isDark ? 'rgba(17,24,22,.75)' : 'rgba(255,255,255,.8)'; ctx.fillRect(4, by - 18, tw + 8, 15);
+  ctx.fillStyle = isDark ? '#94A29C' : '#555'; ctx.fillText(at, 8, by - 5);
+}
+function loop() { if (map.dirty) { map.dirty = false; try { drawMap(); } catch (e) { console.error(e); } } requestAnimationFrame(loop); }
+function fitAll() {
+  var c = circle(); if (!c) return;
+  var pts = c.members.map(function (m) { return [m.shownLat, m.shownLon]; }).concat(c.places.map(function (p) { return [p.lat, p.lon]; }));
+  if (!pts.length) return;
+  var la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
+  pts.forEach(function (p) { la0 = Math.min(la0, p[0]); la1 = Math.max(la1, p[0]); lo0 = Math.min(lo0, p[1]); lo1 = Math.max(lo1, p[1]); });
+  map.lon = (lo0 + lo1) / 2; map.follow = null;
+  var h = Math.max(1, map.H - sheet.h - 120), w = Math.max(1, map.W - 60);
+  var zx = Math.log2(w / ((lon2x(lo1) - lon2x(lo0)) * 256 + 1e-9)), zy = Math.log2(h / ((lat2y(la0) - lat2y(la1)) * 256 + 1e-9));
+  map.zoom = clamp(Math.min(zx, zy), 3, 15);
+  var midY = (lat2y(la0) + lat2y(la1)) / 2, shiftPx = (sheet.h - 40) / 2;
+  map.lat = y2lat(midY + shiftPx / ws(map.zoom)); map.dirty = true;
+}
+
+// map gestures
+var ptrs = {}, gest = null, lastTap = 0;
+canvas.addEventListener('pointerdown', function (e) {
+  try { canvas.setPointerCapture(e.pointerId); } catch (er) { }
+  ptrs[e.pointerId] = { x: e.offsetX, y: e.offsetY };
+  var ids = Object.keys(ptrs);
+  if (ids.length === 1) gest = { type: 'pan', sx: e.offsetX, sy: e.offsetY, lx: e.offsetX, ly: e.offsetY, t: Date.now(), moved: false };
+  else if (ids.length === 2) { var a = ptrs[ids[0]], b = ptrs[ids[1]]; gest = { type: 'pinch', d: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)), z: map.zoom, moved: true }; }
+});
+canvas.addEventListener('pointermove', function (e) {
+  if (!ptrs[e.pointerId]) return; ptrs[e.pointerId] = { x: e.offsetX, y: e.offsetY };
+  if (!gest) return;
+  var ids = Object.keys(ptrs);
+  if (gest.type === 'pan' && ids.length === 1) {
+    var dx = e.offsetX - gest.lx, dy = e.offsetY - gest.ly; gest.lx = e.offsetX; gest.ly = e.offsetY;
+    if (Math.abs(e.offsetX - gest.sx) + Math.abs(e.offsetY - gest.sy) > 8) gest.moved = true;
+    if (gest.moved) { var w = ws(map.zoom); map.lon = x2lon(lon2x(map.lon) - dx / w); map.lat = y2lat(lat2y(map.lat) - dy / w); map.follow = null; map.dirty = true; }
+  } else if (gest.type === 'pinch' && ids.length === 2) {
+    var a = ptrs[ids[0]], b = ptrs[ids[1]], d = Math.hypot(a.x - b.x, a.y - b.y);
+    zoomAround((a.x + b.x) / 2, (a.y + b.y) / 2, gest.z + Math.log2(d / gest.d) - map.zoom);
+  }
+});
+function endPtr(e) {
+  var g = gest; delete ptrs[e.pointerId];
+  if (g && g.type === 'pan' && !g.moved && Date.now() - g.t < 400) onMapTap(e.offsetX, e.offsetY);
+  if (!Object.keys(ptrs).length || (g && g.type === 'pinch')) gest = null;
+}
+canvas.addEventListener('pointerup', endPtr); canvas.addEventListener('pointercancel', endPtr);
+canvas.addEventListener('wheel', function (e) { e.preventDefault(); zoomAround(e.offsetX, e.offsetY, -e.deltaY / 500); }, { passive: false });
+function zoomAround(x, y, dz) {
+  var before = toLatLon(x, y); map.zoom = clamp(map.zoom + dz, 3, 19); var after = toLatLon(x, y);
+  map.lat += before.lat - after.lat; map.lon += before.lon - after.lon; map.follow = null; map.dirty = true;
+}
+function onMapTap(x, y) {
+  var t = Date.now(); if (t - lastTap < 300) { zoomAround(x, y, 1); lastTap = 0; return; } lastTap = t;
+  if (!S.seeded || ui.adding) return;
+  closeCircleMenu();
+  var best = null, bd = 30;
+  hitAvatars.forEach(function (h) { var d = Math.hypot(h.x - x, h.y - y); if (d < bd) { bd = d; best = h.id; } });
+  if (best) { selectMember(best); return; }
+  var c = circle();
+  for (var i = 0; i < c.places.length; i++) { var s = toScreen(c.places[i].lat, c.places[i].lon); if (Math.hypot(s[0] - x, s[1] - y) < 20) { openPlaceForm(c.places[i]); return; } }
+}
+
+// ------------------------------------------------------------------ bottom sheet: follows the finger, settles with a spring
+var ui = { tab: 'location', sheetTab: 'people', selected: null, pages: [], sheet: 1, adding: false, modal: null, inboxSeg: 'chat', tripFilter: 0 };
+var NAV_H = 64, SHEET_STOPS = [0.2, 0.44, 0.86];
+var sheetEl = $('sheet'), sheet = { h: 0, v: 0, raf: 0 };
+function sheetStops() { var full = window.innerHeight - NAV_H; return SHEET_STOPS.map(function (s, i) { return Math.round(i === 0 ? Math.max(150, full * s) : full * s); }); }
+function setSheetH(h) { sheet.h = h; sheetEl.style.height = h + 'px'; document.documentElement.style.setProperty('--sheet-h', h + 'px'); map.dirty = true; }
+function animateSheetTo(idx, v0) {
+  ui.sheet = idx; var target = sheetStops()[idx];
+  cancelAnimationFrame(sheet.raf); sheet.raf = 0;
+  if (reduced || !sheet.h) { setSheetH(target); return; }
+  sheet.v = v0 || 0;
+  var last = performance.now(), k = 420, c = 2 * Math.sqrt(k) * 0.88;
+  function step(tm) {
+    var dt = Math.min(0.032, (tm - last) / 1000); last = tm;
+    var a = -k * (sheet.h - target) - c * sheet.v; sheet.v += a * dt; setSheetH(sheet.h + sheet.v * dt);
+    if (Math.abs(sheet.v) < 6 && Math.abs(sheet.h - target) < 0.6) { setSheetH(target); sheet.raf = 0; return; }
+    sheet.raf = requestAnimationFrame(step);
+  }
+  sheet.raf = requestAnimationFrame(step);
+}
+function applySheet() { animateSheetTo(ui.sheet); }
+(function () {
+  var grab = $('sheet-grab'), drag = null, suppressClick = false;
+  grab.addEventListener('pointerdown', function (e) {
+    cancelAnimationFrame(sheet.raf); sheet.raf = 0;
+    drag = { y: e.clientY, h: sheet.h, moved: false, samples: [[performance.now(), e.clientY]], id: e.pointerId };
+  });
+  grab.addEventListener('pointermove', function (e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    var d = drag.y - e.clientY;
+    if (!drag.moved && Math.abs(d) > 6) { drag.moved = true; try { grab.setPointerCapture(e.pointerId); } catch (er) { } }
+    if (!drag.moved) return;
+    var stops = sheetStops(), h = drag.h + d, lo = stops[0], hi = stops[2];
+    if (h > hi) h = hi + (h - hi) * 0.25; else if (h < lo) h = lo - (lo - h) * 0.25;
+    setSheetH(h);
+    drag.samples.push([performance.now(), e.clientY]); if (drag.samples.length > 6) drag.samples.shift();
+  });
+  function up(e) {
+    if (!drag) return;
+    var dr = drag; drag = null;
+    if (!dr.moved) { if (e.target === grab || e.target.classList.contains('grip')) animateSheetTo((ui.sheet + 1) % 3); else if (sheet.raf === 0 && sheet.h !== sheetStops()[ui.sheet]) applySheet(); return; }
+    suppressClick = true; setTimeout(function () { suppressClick = false; }, 0);
+    var s = dr.samples, a = s[0], b = s[s.length - 1], dt = Math.max(1, b[0] - a[0]);
+    var v = -(b[1] - a[1]) / dt * 1000;
+    var projected = sheet.h + v * 0.18, stops = sheetStops(), best = 0;
+    stops.forEach(function (st, i) { if (Math.abs(st - projected) < Math.abs(stops[best] - projected)) best = i; });
+    animateSheetTo(best, v);
+  }
+  grab.addEventListener('pointerup', up); grab.addEventListener('pointercancel', up);
+  grab.addEventListener('click', function (e) { if (suppressClick) { e.stopPropagation(); e.preventDefault(); } }, true);
+})();
+function selectMember(id) {
+  ui.selected = id; map.follow = id; ui.sheetTab = 'people';
+  if (ui.sheet === 0) animateSheetTo(1);
+  var m = memberById(circle(), id); if (m) { map.lat = m.shownLat; map.lon = m.shownLon; if (map.zoom < 14) map.zoom = 15; }
+  renderSheet(); map.dirty = true;
+}
+
+// ------------------------------------------------------------------ sheet content
+function batteryHtml(m) {
+  if (m.battery == null || m.battery < 0) return '<span class="bat">' + esc(T('battUnknown')) + '</span>';
+  var b = batteryBucket(m.battery, m.charging), cls = { chg: 'b-chg', low: 'b-low', med: 'b-med', high: '' }[b];
+  return '<span class="bat ' + cls + '"><i><b style="width:' + Math.round(clamp(m.battery, 0, 100) / 100 * 17) + 'px"></b></i>' + Math.round(m.battery) + '%' + (m.charging ? ' ⚡' : '') + '</span>';
+}
+function statusText(c, m) {
+  var t = now();
+  if (!m.sharing) return T('pausedShare');
+  if (batteryDead(m.battery, m.lastSeen, t)) return T('batteryDead', { w: whereLabel(c, m), t: clock(m.lastSeen) });
+  if (m.isMe && !S.gps) return T('gpsSearching');
+  var kmh = m.isMe ? myKmh() : m.speed * 3.6;
+  if (m.mode === 'drive' && kmh >= R.DRIVE_KMH) return T('drivingNow', { s: fmtSpeed(kmh) });
+  if (m.mode !== 'stay') return T('movingNear', { w: whereLabel(c, m) });
+  return T('sinceT', { w: whereLabel(c, m), t: clock(m.since) });
+}
+function avHtml(m, cls) {
+  var drv = m.mode === 'drive' ? '<span class="drv">' + icon('car') + '</span>' : '';
+  return '<div class="av ' + (cls || '') + '" style="background:' + m.color + '">' + esc(initial(m)) + drv + '</div>';
+}
+function renderSheet() {
+  var body = $('sheet-body');
+  document.querySelectorAll('#sheet-tabs button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-st') === ui.sheetTab); });
+  if (!S.seeded) { body.innerHTML = '<div class="empty">' + esc(T('sheetLocating')) + '<br><br><button class="btn" data-act="use-fallback">' + esc(T('useFallback')) + '</button></div>'; return; }
+  var c = circle(), h = '';
+  $('circle-name').textContent = c.name;
+  if (ui.sheetTab === 'people') {
+    var sel = ui.selected && memberById(c, ui.selected);
+    if (sel) h = memberDetailHtml(c, sel);
+    else {
+      c.members.forEach(function (m) {
+        h += '<button class="row" data-act="select" data-id="' + m.id + '">' + avHtml(m) + '<div class="grow"><div class="name">' + esc(dispName(m)) + '</div><div class="sub">' +
+          esc(statusText(c, m)) + '</div></div>' + batteryHtml(m) + '</button>';
+      });
+      if (c.members.length < 2) h += '<div class="muted" style="padding:4px 8px 2px">' + esc(T('onlyYou')) + '</div>';
+      h += '<button class="btn wide" data-act="invite">' + icon('userplus', 'sm') + esc(T('inviteFamily')) + '</button>';
+    }
+  } else {
+    h += '<button class="btn primary wide" data-act="add-place" style="margin-top:0">' + icon('plus', 'sm') + esc(T('addPlace')) + '</button>';
+    h += '<div class="muted" style="margin:10px 6px 4px">' + esc(T('placesHint')) + '</div>';
+    if (!c.places.length) h += '<div class="empty">' + esc(T('noPlaces')) + '</div>';
+    c.places.forEach(function (p) {
+      var here = c.members.filter(function (m) { return m.atPlace === p.id; }).map(dispName);
+      var al = p.arrive && p.leave ? T('alArriveLeave') : p.arrive ? T('alArrive') : p.leave ? T('alLeave') : T('alOff');
+      h += '<button class="row" data-act="edit-place" data-id="' + p.id + '"><div class="av sm soft">' + kindOf(p.kind)[2] + '</div><div class="grow"><div class="name">' + esc(p.name) +
+        '</div><div class="sub">' + esc(T('radiusN', { d: fmtDist(p.radius) })) + ' · ' + esc(al) + '</div>' +
+        (here.length ? '<div class="sub" style="color:var(--accent);font-weight:600">' + esc(T('hereNow', { who: here.join(', ') })) + '</div>' : '') + '</div></button>';
+    });
+  }
+  var y = body.scrollTop; body.innerHTML = h; body.scrollTop = y;
+}
+function memberDetailHtml(c, m) {
+  var t = now(), h = '<button class="btn sm text" data-act="deselect" style="padding-left:2px">' + icon('back', 'sm') + esc(T('allPeople')) + '</button>';
+  h += '<div class="row" style="padding-top:4px">' + avHtml(m, 'lg') + '<div class="grow"><div class="name" style="font-size:20px">' + esc(dispName(m)) + '</div>' + batteryHtml(m) + '</div></div>';
+  h += '<div class="status-card"><div class="t">' + esc(statusText(c, m)) + '</div><div class="muted">' + (m.isMe && S.gps && S.gps.acc > 0 ? esc(T('accuracy', { n: Math.round(S.gps.acc) })) + ' · ' : '') +
+    esc(T('lastUpdate', { t: clock(m.lastSeen) })) + '</div></div>';
+  h += '<div class="btn-row"><button class="btn sm" data-act="center" data-id="' + m.id + '">' + icon('locate', 'sm') + esc(T('showOnMap')) + '</button>';
+  h += '<button class="btn sm" data-act="trail">' + icon('route', 'sm') + esc(map.trail ? T('hideTrail') : T('showTrail')) + '</button>';
+  if (!m.isMe) h += '<button class="btn sm" data-act="navigate" data-id="' + m.id + '">' + icon('nav', 'sm') + esc(T('directions')) + '</button>';
+  h += '</div><div class="section-title">' + esc(T('todayLog')) + '</div>';
+  var items = [];
+  m.stops.forEach(function (s) { items.push({ t: s.start, cls: '', a: stopLabel(c, s), b: s.end ? clock(s.start) + ' – ' + clock(s.end) + ' · ' + dur(s.end - s.start) : T('sinceNow', { t: clock(s.start), d: dur(t - s.start) }) }); });
+  m.trips.forEach(function (tr) { items.push({ t: tr.start, cls: 'drive', a: tr.from + ' → ' + tr.to, b: clock(tr.start) + ' · ' + fmtDist(tr.dist) + ' · ' + dur(tr.end - tr.start) }); });
+  if (m.isMe && S.myTrip) items.push({ t: S.myTrip.start, cls: 'drive', a: S.myTrip.from + ' →', b: T('tripLive') + ' · ' + fmtDist(S.myTrip.dist) });
+  items.sort(function (a, b) { return b.t - a.t; });
+  h += '<div class="timeline">' + (items.length ? items.slice(0, 40).map(function (i) { return '<div class="tl-item ' + i.cls + '"><div class="a">' + esc(i.a) + '</div><div class="muted">' + esc(i.b) + '</div></div>'; }).join('') : '<div class="muted">' + esc(T('noRecords')) + '</div>') + '</div>';
+  return h;
+}
+
+// ------------------------------------------------------------------ pages (tabs and pushed screens)
+var lastPageKey = '';
+function openPage(name, arg) { ui.pages.push({ name: name, arg: arg }); renderPage(); }
+function closePage() { ui.pages.pop(); renderPage(); }
+function currentPage() {
+  if (ui.pages.length) return ui.pages[ui.pages.length - 1];
+  if (ui.tab !== 'location') return { name: ui.tab, root: true };
+  return null;
+}
+var TITLES = { trips: 'tabTrips', inbox: 'tabInbox', settings: 'tabSettings', trip: 'tripDetail', loc: 'locationAndTrips', notif: 'notifications', map: 'map', lang: 'langUnits', display: 'display', privacy: 'privacy', about: 'about' };
+function renderPage() {
+  var p = currentPage(), el = $('page');
+  document.querySelectorAll('#bottomnav button').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === ui.tab); });
+  if (!p || !S.seeded) { el.classList.add('hidden'); el.innerHTML = ''; lastPageKey = ''; map.dirty = true; return; }
+  var key = ui.tab + '/' + ui.pages.length + '/' + p.name;
+  el.classList.remove('hidden');
+  if (key !== lastPageKey) {
+    el.classList.remove('enter', 'fade'); void el.offsetWidth;
+    var pushed = lastPageKey && ui.pages.length && lastPageKey.split('/')[0] === ui.tab && Number(lastPageKey.split('/')[1]) < ui.pages.length;
+    el.classList.add(pushed ? 'enter' : 'fade');
+    lastPageKey = key;
+  }
+  var head = '<div class="page-head ' + (p.root ? '' : 'sub-head') + '">' + (p.root ? '' : '<button class="icon-btn" data-act="back">' + icon('back') + '</button>') +
+    '<h1>' + esc(T(TITLES[p.name] || p.name)) + '</h1>' + pageHeadExtra(p) + '</div>';
+  if (p.name === 'inbox') {
+    var c = circle();
+    var seg = '<div class="seg inbox-seg"><button data-act="inbox-seg" data-v="chat" class="' + (ui.inboxSeg === 'chat' ? 'on' : '') + '">' + esc(T('chat')) + (c.chatUnread ? '<span class="badge">' + c.chatUnread + '</span>' : '') +
+      '</button><button data-act="inbox-seg" data-v="alerts" class="' + (ui.inboxSeg === 'alerts' ? 'on' : '') + '">' + esc(T('alerts')) + (c.unread && ui.inboxSeg !== 'alerts' ? '<span class="badge">' + c.unread + '</span>' : '') + '</button></div>';
+    if (ui.inboxSeg === 'chat') {
+      el.innerHTML = head + seg + '<div class="page-body" id="chat-body"></div><div class="chat-input"><input id="chat-text" placeholder="' + esc(T('msgPh')) + '" maxlength="500" enterkeyhint="send"><button class="btn primary" data-act="send-chat">' + esc(T('send')) + '</button></div>';
+      c.chatUnread = 0; renderChat(); updateBadges(); return;
+    }
+    c.unread = 0; updateBadges();
+    el.innerHTML = head + seg + '<div class="page-body" id="page-body">' + alertsHtml(c) + '</div>';
+    return;
+  }
+  el.innerHTML = head + '<div class="page-body" id="page-body">' + pageBody(p) + '</div>';
+  afterPage(p);
+}
+function pageHeadExtra(p) {
+  if (p.name === 'inbox' && ui.inboxSeg === 'alerts') return '<button class="head-text-btn" data-act="clear-alerts">' + esc(T('clearAll')) + '</button>';
+  return '';
+}
+function liveRefreshPage() {
+  var p = currentPage(); if (!p) return;
+  var ae = document.activeElement; if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT')) return;
+  if (p.name === 'inbox') { if (ui.inboxSeg === 'chat') renderChat(); else { var b0 = $('page-body'); if (b0) { b0.innerHTML = alertsHtml(circle()); } } return; }
+  if (p.name === 'trips') { var body = $('page-body'); if (!body) return; var y = body.scrollTop; body.innerHTML = pageBody(p); body.scrollTop = y; afterPage(p); }
+}
+function menuItem(ic, label, act, val, extra) {
+  return '<button class="menu-item" data-act="' + act + '"' + (extra || '') + '>' + icon(ic) + '<span>' + esc(label) + '</span>' + (val != null ? '<span class="val">' + esc(val) + '</span>' : '<span class="val"></span>') +
+    '<span class="chev">' + icon('chev') + '</span></button>';
+}
+function switchHtml(attr, on) { return '<label class="switch"><input type="checkbox" ' + attr + (on ? ' checked' : '') + '><span></span></label>'; }
+function toggleRow(label, sub, attr, on) {
+  return '<div class="toggle"><div><div>' + esc(label) + '</div>' + (sub ? '<div class="muted">' + esc(sub) + '</div>' : '') + '</div>' + switchHtml(attr, on) + '</div>';
+}
+function optList(key, options, current) {
+  return '<div class="menu">' + options.map(function (o) {
+    return '<button class="opt" data-act="set-opt" data-key="' + key + '" data-val="' + esc(o[0]) + '"><span>' + esc(o[1]) + '</span>' + (String(o[0]) === String(current) ? '<span class="check">' + icon('check') + '</span>' : '') + '</button>';
+  }).join('') + '</div>';
+}
+var LANG_NAMES = { auto: null, ko: '한국어', en: 'English', ja: '日本語' };
+function langLabel() { return S.lang === 'auto' ? T('langAuto') : LANG_NAMES[S.lang]; }
+function unitsLabel() { return S.units === 'auto' ? T('unitsAuto', { u: autoUnits() }) : S.units; }
+function themeLabel() { return S.theme === 'dark' ? T('themeDark') : S.theme === 'light' ? T('themeLight') : T('themeAuto'); }
+function speedOptions() {
+  if (units() === 'mi') return [50, 55, 60, 65, 70, 75, 80].map(function (v) { return [Math.round(v * 1.609344 * 10) / 10, v + ' mph']; });
+  return [80, 90, 100, 110, 120, 130].map(function (v) { return [v, v + ' km/h']; });
+}
+function pageBody(p) {
+  var c = circle(), t = now(), h = '';
+  switch (p.name) {
+    case 'trips': {
+      var chips = '<div class="filter-chips"><button data-act="trip-filter" data-id="0" class="' + (!ui.tripFilter ? 'on' : '') + '">' + esc(T('allFilter')) + '</button>';
+      c.members.forEach(function (m) { chips += '<button data-act="trip-filter" data-id="' + m.id + '" class="' + (ui.tripFilter === m.id ? 'on' : '') + '"><i style="background:' + m.color + '"></i>' + esc(dispName(m)) + '</button>'; });
+      h += chips + '</div>';
+      var list = [];
+      c.members.forEach(function (m) {
+        if (ui.tripFilter && ui.tripFilter !== m.id) return;
+        m.trips.forEach(function (tr, i) { list.push({ m: m, i: i, tr: tr }); });
+        if (m.isMe && S.myTrip) list.push({ m: m, i: -1, tr: S.myTrip });
+      });
+      list.sort(function (a, b) { return b.tr.start - a.tr.start; });
+      if (!list.length) { h += '<div class="empty">' + icon('car') + '<br>' + esc(T('tripsEmpty')) + '</div>'; break; }
+      var lastDay = '';
+      list.forEach(function (x) {
+        var day = dayLabel(x.tr.start);
+        if (day !== lastDay) { h += '<div class="section-title">' + esc(day) + '</div>'; lastDay = day; }
+        var live = x.i < 0, end = live ? t : x.tr.end;
+        h += '<button class="trip-card" ' + (live ? '' : 'data-act="trip" data-m="' + x.m.id + '" data-i="' + x.i + '"') + '><canvas class="thumb" data-m="' + x.m.id + '" data-i="' + x.i + '"></canvas>' +
+          '<div class="grow"><div class="name">' + esc(x.tr.from) + ' → ' + esc(live ? '…' : x.tr.to) + '</div><div class="sub">' + esc(fmt('time').format(new Date(x.tr.start * 1000))) + ' · ' + fmtDist(x.tr.dist) + ' · ' + esc(dur(end - x.tr.start)) + '</div>' +
+          (live ? '<div style="margin-top:6px"><span class="chip">' + esc(T('tripLive')) + '</span></div>' : '') + '</div>' + avHtml(x.m, 'sm') + '</button>';
+      });
+      break;
+    }
+    case 'trip': {
+      var m = memberById(c, p.arg.m), tr = m && m.trips[p.arg.i];
+      if (!tr) return '<div class="empty">' + esc(T('tripNotFound')) + '</div>';
+      h += '<div class="card"><div class="name" style="font-size:18px">' + esc(tr.from) + ' → ' + esc(tr.to) + '</div><div class="muted">' + esc(clock(tr.start)) + ' – ' + esc(clock(tr.end)) + '</div>' +
+        '<canvas class="big" id="trip-canvas"></canvas><div class="stat-grid"><div class="stat"><b>' + fmtDist(tr.dist) + '</b><span>' + esc(T('distance')) + '</span></div><div class="stat"><b>' +
+        esc(dur(tr.end - tr.start)) + '</b><span>' + esc(T('duration')) + '</span></div><div class="stat"><b>' + fmtSpeed(tr.top) + '</b><span>' + esc(T('topSpeed')) + '</span></div></div></div>';
+      break;
+    }
+    case 'settings': {
+      var mine = me(c);
+      h += '<div class="menu"><button class="menu-item profile" data-act="edit-name">' + (mine ? avHtml(mine) : '') + '<div class="grow"><div class="name">' + esc(S.meName || T('me')) + '</div><div class="sub">' +
+        esc(T('membersN', { c: c.name, n: c.members.length })) + '</div></div><span class="chev">' + icon('chev') + '</span></button></div>';
+      h += '<div class="section-title">' + esc(T('secCircle')) + '</div><div class="menu">' + menuItem('userplus', T('inviteFamily'), 'invite') + menuItem('pencil', T('renameCircle'), 'rename-circle') + menuItem('pin', T('managePlaces'), 'manage-places') + '</div>';
+      h += '<div class="section-title">' + esc(T('secMine')) + '</div><div class="menu">' +
+        '<div class="menu-item">' + icon('nav') + '<span>' + esc(T('locationSharing')) + '</span>' + switchHtml('data-set="sharing"', S.sharing) + '</div>' +
+        menuItem('car', T('locationAndTrips'), 'sub', null, ' data-page="loc"') + menuItem('bell', T('notifications'), 'sub', null, ' data-page="notif"') + menuItem('map', T('map'), 'sub', null, ' data-page="map"') +
+        menuItem('globe', T('langUnits'), 'sub', (S.lang === 'auto' ? LANG_NAMES[LANG] : LANG_NAMES[S.lang]) + ' · ' + units(), ' data-page="lang"') +
+        menuItem('sun', T('display'), 'sub', themeLabel(), ' data-page="display"') + menuItem('lock', T('privacy'), 'sub', null, ' data-page="privacy"') + '</div>';
+      h += '<div class="section-title">' + esc(T('secInfo')) + '</div><div class="menu">' + menuItem('shield', T('phoneSos'), 'phone-sos') + menuItem('info', T('about'), 'sub', VERSION, ' data-page="about"') + '</div>';
+      h += '<div class="muted" style="padding:4px 6px">' + esc(T('phoneSosHint')) + '</div>';
+      break;
+    }
+    case 'loc':
+      h += '<div class="card">' + toggleRow(T('driveDetect'), T('driveDetectSub', { s: fmtSpeed(R.DRIVE_KMH) }), 'data-set="driveDetect"', S.driveDetect) + '</div>';
+      h += '<div class="btn-row"><button class="btn" data-act="perm">' + esc(T('permBtn')) + '</button><button class="btn" data-act="app-settings">' + esc(T('appSettingsBtn')) + '</button></div>';
+      break;
+    case 'notif':
+      h += '<div class="card">' + toggleRow(T('notifArrive'), '', 'data-notif="arrive"', S.notif.arrive) + toggleRow(T('notifLeave'), '', 'data-notif="leave"', S.notif.leave) +
+        toggleRow(T('notifBattery'), '', 'data-notif="battery"', S.notif.battery) + toggleRow(T('notifChat'), '', 'data-notif="chat"', S.notif.chat) +
+        toggleRow(T('notifSpeed'), '', 'data-notif="speed"', S.notif.speed) + toggleRow(T('notifBrake'), '', 'data-notif="brake"', S.notif.brake) + '</div>';
+      if (S.notif.speed) {
+        var cur = speedLimitKmh(), opts = speedOptions(), best = opts[0][0];
+        opts.forEach(function (o) { if (Math.abs(o[0] - cur) < Math.abs(best - cur)) best = o[0]; });
+        h += '<div class="section-title">' + esc(T('speedLimit')) + '</div>' + optList('speedLimit', opts, best);
+      }
+      h += '<div class="muted" style="padding:4px 6px">' + esc(T('speedOffHint')) + '</div>';
+      break;
+    case 'map': {
+      var info = N.tileInfo();
+      h += '<div class="section-title">' + esc(T('savedMap')) + '</div><div class="card">';
+      if (info) {
+        var pct = Math.min(100, info.bytes / info.max * 100);
+        h += '<div style="font-weight:700">' + esc(T('savedMapUse', { a: fmtBytes(info.bytes), b: fmtBytes(info.max) })) + '</div>' +
+          '<div style="height:6px;border-radius:3px;background:var(--face);margin:10px 0"><div style="height:6px;border-radius:3px;background:var(--accent);width:' + pct.toFixed(1) + '%"></div></div>' +
+          '<div class="muted">' + esc(T('savedMapHint')) + '</div><button class="btn wide" data-act="clear-tiles">' + esc(T('clearSavedMap')) + '</button>';
+      } else h += '<div class="muted">' + esc(T('savedMapHint')) + '<br>' + esc(T('savedMapApp')) + '</div>';
+      h += '</div><div class="section-title">' + esc(T('tileServer')) + '</div><div class="card"><div class="field" style="margin-top:0"><input type="text" id="tile-url" value="' + esc(S.tileUrl) + '" autocapitalize="off" spellcheck="false"></div>' +
+        '<div class="muted">' + esc(T('tileHint')) + '</div><div class="btn-row" style="margin-top:10px"><button class="btn" data-act="tile-reset">' + esc(T('tileReset')) + '</button><button class="btn primary" data-act="tile-save">' + esc(T('save')) + '</button></div></div>';
+      break;
+    }
+    case 'lang':
+      h += '<div class="section-title">' + esc(T('language')) + '</div>' + optList('lang', [['auto', T('langAuto')], ['ko', '한국어'], ['en', 'English'], ['ja', '日本語']], S.lang);
+      h += '<div class="section-title">' + esc(T('units')) + '</div>' + optList('units', [['auto', T('unitsAuto', { u: autoUnits() })], ['km', T('km')], ['mi', T('mi')]], S.units);
+      break;
+    case 'display':
+      h += '<div class="section-title">' + esc(T('theme')) + '</div>' + optList('theme', [['auto', T('themeAuto')], ['light', T('themeLight')], ['dark', T('themeDark')]], S.theme);
+      break;
+    case 'privacy':
+      h += '<div class="section-title">' + esc(T('retention')) + '</div>' + optList('retention', [[1, T('days', { n: 1 })], [7, T('days', { n: 7 })], [30, T('days', { n: 30 })]], S.retention);
+      h += '<div class="muted" style="padding:4px 6px 12px">' + esc(T('retentionHint')) + '</div><button class="btn wide danger-text" data-act="reset">' + esc(T('resetData')) + '</button>';
+      break;
+    case 'about':
+      h += '<div class="card muted" style="font-size:14.5px">' + T('aboutText', { v: VERSION }) + '</div>';
+      break;
+  }
+  return h;
+}
+function alertsHtml(c) {
+  var ev = c.events.slice().reverse().slice(0, 300);
+  if (!ev.length) return '<div class="empty">' + esc(T('alertsEmpty')) + '</div>';
+  var h = '', lastDay = '';
+  ev.forEach(function (e) {
+    var day = dayLabel(e.t); if (day !== lastDay) { h += '<div class="section-title">' + esc(day) + '</div>'; lastDay = day; }
+    var m = e.member != null ? memberById(c, e.member) : null;
+    h += '<div class="ev"><div class="bar" style="background:' + (KIND_COLOR[e.kind] || '#8A9690') + '"></div>' + (m ? avHtml(m, 'sm') : '<div class="av sm soft">' + icon('bell', 'sm') + '</div>') +
+      '<div class="txt">' + esc(e.text) + '</div><div class="time">' + esc(fmt('time').format(new Date(e.t * 1000))) + '</div></div>';
+  });
+  return h;
+}
+function drawRoute(cv, path, color) {
+  if (!cv || !path || path.length < 2) return;
+  var w = cv.clientWidth, hh = cv.clientHeight, dpr = window.devicePixelRatio || 1; if (!w || !hh) return;
+  cv.width = w * dpr; cv.height = hh * dpr;
+  var g = cv.getContext('2d'); g.scale(dpr, dpr);
+  var la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
+  path.forEach(function (q) { la0 = Math.min(la0, q[0]); la1 = Math.max(la1, q[0]); lo0 = Math.min(lo0, q[1]); lo1 = Math.max(lo1, q[1]); });
+  var pad = Math.max(8, w * 0.12), k = Math.cos(rad((la0 + la1) / 2));
+  var sx = (w - pad * 2) / Math.max(1e-6, (lo1 - lo0) * k), sy = (hh - pad * 2) / Math.max(1e-6, la1 - la0), s = Math.min(sx, sy);
+  var ox = (w - (lo1 - lo0) * k * s) / 2, oy = (hh - (la1 - la0) * s) / 2;
+  function P(q) { return [ox + (q[1] - lo0) * k * s, hh - oy - (q[0] - la0) * s]; }
+  g.beginPath(); path.forEach(function (q, i) { var pt = P(q); if (i) g.lineTo(pt[0], pt[1]); else g.moveTo(pt[0], pt[1]); });
+  g.strokeStyle = color; g.lineWidth = w > 100 ? 4 : 3; g.lineJoin = 'round'; g.lineCap = 'round'; g.stroke();
+  var a = P(path[0]), b = P(path[path.length - 1]), r = w > 100 ? 6 : 3.5;
+  g.fillStyle = '#1F8A6B'; g.beginPath(); g.arc(a[0], a[1], r, 0, 7); g.fill(); g.fillStyle = '#D9483B'; g.beginPath(); g.arc(b[0], b[1], r, 0, 7); g.fill();
+}
+function afterPage(p) {
+  var c = circle(), accent = isDark ? '#3BB58F' : '#1F8A6B';
+  if (p.name === 'trips') document.querySelectorAll('canvas.thumb').forEach(function (cv) {
+    var m = memberById(c, Number(cv.getAttribute('data-m'))), i = Number(cv.getAttribute('data-i'));
+    var tr = m && (i < 0 ? S.myTrip : m.trips[i]); if (tr) drawRoute(cv, tr.path, accent);
+  });
+  if (p.name === 'trip') { var m = memberById(c, p.arg.m), tr = m && m.trips[p.arg.i]; if (tr) drawRoute($('trip-canvas'), tr.path, accent); }
+}
+function renderChat() {
+  var c = circle(), body = $('chat-body'); if (!body) return;
+  var atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40, h = '<div class="chat-list">';
+  c.messages.forEach(function (msg) {
+    var m = memberById(c, msg.from), mine = m && m.isMe;
+    h += '<div class="msg ' + (mine ? 'me' : '') + '">' + (mine ? '' : '<div class="who">' + esc(m ? dispName(m) : '?') + '</div>') + esc(msg.text) + '<div class="t">' + esc(clock(msg.t)) + '</div></div>';
+  });
+  body.innerHTML = c.messages.length ? h + '</div>' : '<div class="empty">' + esc(T('chatEmpty')) + '</div>';
+  if (atBottom || !body.dataset.init) { body.scrollTop = body.scrollHeight; body.dataset.init = '1'; }
+}
+function sendChat() {
+  var inp = $('chat-text'); if (!inp) return; var text = inp.value.trim(); if (!text) return;
+  var c = circle(), mine = me(c); if (!mine) return;
+  c.messages.push({ t: now(), from: mine.id, text: text }); if (c.messages.length > 1000) c.messages.shift();
+  inp.value = ''; renderChat(); var b = $('chat-body'); if (b) b.scrollTop = b.scrollHeight; save();
+}
+
+// ------------------------------------------------------------------ modals
+function openModal(html) { var m = $('modal'); m.innerHTML = '<div class="modal-card"><div class="grip"></div>' + html + '</div>'; m.classList.remove('hidden'); ui.modal = true; }
+function closeModal() { $('modal').classList.add('hidden'); $('modal').innerHTML = ''; ui.modal = null; if (map.draft) { map.draft = null; draft = null; map.dirty = true; } }
+var draft = null;
+function openPlaceForm(p, lat, lon) {
+  draft = p ? { id: p.id, name: p.name, kind: p.kind, lat: p.lat, lon: p.lon, radius: p.radius, arrive: p.arrive, leave: p.leave }
+    : { id: null, name: '', kind: 'other', lat: lat, lon: lon, radius: R.DEFAULT_PLACE_RADIUS, arrive: true, leave: true };
+  map.draft = draft; map.follow = null;
+  openModal('<h2>' + esc(p ? T('editPlace') : T('newPlace')) + '</h2>' +
+    '<div class="field"><label>' + esc(T('name')) + '</label><input type="text" id="pl-name" value="' + esc(draft.name) + '" placeholder="' + esc(T('placeEx')) + '" maxlength="30"></div>' +
+    '<div class="field"><label>' + esc(T('kind')) + '</label><div class="kinds">' + KINDS.map(function (k) { return '<button data-kind="' + k[0] + '" class="' + (k[0] === draft.kind ? 'on' : '') + '">' + k[2] + ' ' + esc(T(k[1])) + '</button>'; }).join('') + '</div></div>' +
+    '<div class="field"><label>' + esc(T('radius')) + ' <b id="pl-rad-label">' + fmtDist(draft.radius) + '</b></label><input type="range" id="pl-rad" min="0" max="1000" value="' + radToSlider(draft.radius) + '">' +
+    '<div class="range-ends"><span>' + fmtDist(R.RADIUS_MIN) + '</span><span>' + fmtDist(R.RADIUS_MAX) + '</span></div></div>' +
+    toggleRow(T('notifyArrive'), '', 'id="pl-arrive"', draft.arrive) + toggleRow(T('notifyLeave'), '', 'id="pl-leave"', draft.leave) +
+    '<button class="btn primary wide" data-act="save-place">' + esc(T('save')) + '</button>' +
+    (p ? '<button class="btn wide danger-text" data-act="delete-place" data-id="' + p.id + '">' + esc(T('deletePlace')) + '</button>' : '') +
+    '<button class="btn wide text" data-act="close-modal">' + esc(T('cancel')) + '</button>');
+  animateSheetTo(0);
+  var lift = Math.min(window.innerHeight * 0.3, 260);
+  map.lon = draft.lon; map.lat = y2lat(lat2y(draft.lat) + lift / ws(map.zoom)); map.dirty = true;
+}
+function radToSlider(r) { return Math.round(Math.log(r / R.RADIUS_MIN) / Math.log(R.RADIUS_MAX / R.RADIUS_MIN) * 1000); }
+function sliderToRad(v) { return R.RADIUS_MIN * Math.pow(R.RADIUS_MAX / R.RADIUS_MIN, v / 1000); }
+function savePlace() {
+  var c = circle(), name = ($('pl-name').value || '').trim() || T(kindOf(draft.kind)[1]);
+  draft.arrive = $('pl-arrive').checked; draft.leave = $('pl-leave').checked;
+  if (draft.id) {
+    var p = placeById(c, draft.id);
+    if (p) { p.name = name; p.radius = draft.radius; p.lat = draft.lat; p.lon = draft.lon; p.kind = draft.kind; p.arrive = draft.arrive; p.leave = draft.leave; }
+  } else {
+    c.places.push(newPlace(name, draft.kind, draft.lat, draft.lon, draft.radius, draft.arrive, draft.leave));
+    c.events.push({ t: now(), kind: 'place', member: null, text: T('evPlace', { p: name }) });
+  }
+  closeModal(); ui.sheetTab = 'places'; animateSheetTo(1); renderSheet(); save();
+}
+function startAddPlace() {
+  ui.adding = true; animateSheetTo(0); $('crosshair').classList.remove('hidden');
+  var bar = document.createElement('div'); bar.id = 'add-bar'; bar.className = 'card';
+  bar.style.cssText = 'position:absolute;left:12px;right:12px;top:12px;z-index:22;display:flex;gap:8px;align-items:center;box-shadow:var(--shadow-lg);animation:drop .42s var(--ease)';
+  bar.innerHTML = '<div class="grow"><b>' + esc(T('pickSpotTitle')) + '</b><div class="muted">' + esc(T('pickSpotSub')) + '</div></div><button class="btn sm" data-act="add-here-me">' + esc(T('myLoc')) + '</button><button class="btn sm primary" data-act="add-here">' + esc(T('here')) + '</button><button class="icon-btn" data-act="add-cancel">' + icon('close') + '</button>';
+  $('app').appendChild(bar);
+}
+function stopAddPlace() { ui.adding = false; $('crosshair').classList.add('hidden'); var b = $('add-bar'); if (b) b.remove(); }
+function textModal(title, label, value, act, extra) {
+  openModal('<h2>' + esc(title) + '</h2><div class="field"><label>' + esc(label) + '</label><input type="text" id="tm-text" value="' + esc(value || '') + '" maxlength="30"></div>' + (extra || '') +
+    '<button class="btn primary wide" data-act="' + act + '">' + esc(T('ok')) + '</button><button class="btn wide text" data-act="close-modal">' + esc(T('cancel')) + '</button>');
+  setTimeout(function () { var i = $('tm-text'); if (i) i.focus(); }, 350);
+}
+function openInvite() {
+  var c = circle();
+  openModal('<h2>' + esc(T('inviteFamily')) + '</h2><div class="status-card"><div class="muted">' + esc(T('inviteCode')) + '</div><div style="font-size:26px;font-weight:800;letter-spacing:.08em">' + esc(c.code) + '</div></div>' +
+    '<div class="muted">' + esc(T('inviteHint')) + '</div><button class="btn wide" data-act="close-modal">' + esc(T('close')) + '</button>');
+}
+function openCircleMenu() {
+  if (!S.seeded) return;
+  var h = '';
+  S.circles.forEach(function (c, i) { h += '<button class="cm-item ' + (i === S.active ? 'on' : '') + '" data-act="switch-circle" data-i="' + i + '">' + (i === S.active ? icon('check', 'sm') : '<span style="width:18px"></span>') + esc(c.name) + '<span class="cnt">' + c.members.length + '</span></button>'; });
+  h += '<div class="cm-sep"></div><button class="cm-item" data-act="new-circle">' + icon('plus', 'sm') + esc(T('newCircle')) + '</button><button class="cm-item" data-act="join-circle">' + icon('userplus', 'sm') + esc(T('joinCircle')) + '</button>' +
+    (S.circles.length > 1 ? '<button class="cm-item" style="color:var(--danger)" data-act="leave-circle">' + icon('close', 'sm') + esc(T('leaveCircle')) + '</button>' : '');
+  var el = $('circle-menu'); el.innerHTML = h; el.classList.remove('hidden');
+}
+function closeCircleMenu() { $('circle-menu').classList.add('hidden'); }
+
+// ------------------------------------------------------------------ check-in
+function checkIn() {
+  if (!S.seeded) return;
+  var c = circle(), m = me(c); if (!m) return;
+  var ok = S.sharing && S.gps && now() - S.gps.time < 60;
+  pushEvent(c, 'checkin', m.id, T('evCheckin', { who: who(m), p: ok ? whereLabel(c, m) : T('noLoc') }), true);
+  N.vibrate(20); toast(T('checkinSent')); save();
+}
+
+// ------------------------------------------------------------------ actions
+function goTab(tab) {
+  ui.tab = tab; ui.pages = []; closeCircleMenu(); stopAddPlace(); closeModal();
+  renderPage(); if (tab === 'location') { renderSheet(); map.dirty = true; }
+}
+document.addEventListener('click', function (e) {
+  var kb = e.target.closest('[data-kind]'); if (kb && draft) { draft.kind = kb.getAttribute('data-kind'); document.querySelectorAll('[data-kind]').forEach(function (b) { b.classList.toggle('on', b === kb); }); map.dirty = true; return; }
+  var st = e.target.closest('#sheet-tabs button'); if (st) { ui.sheetTab = st.getAttribute('data-st'); ui.selected = null; map.follow = null; renderSheet(); map.dirty = true; return; }
+  var nb = e.target.closest('#bottomnav button'); if (nb) { goTab(nb.getAttribute('data-tab')); return; }
+  var a = e.target.closest('[data-act]'); if (!a) { if (!e.target.closest('#circle-menu') && !e.target.closest('#circle-pill')) closeCircleMenu(); return; }
+  var act = a.getAttribute('data-act'), id = Number(a.getAttribute('data-id')), c = S.seeded ? circle() : null;
+  if (!c && act !== 'use-fallback') return;
+  switch (act) {
+    case 'select': selectMember(id); break;
+    case 'deselect': ui.selected = null; map.follow = null; renderSheet(); map.dirty = true; break;
+    case 'center': { var m = memberById(c, id); if (m) { map.lat = m.shownLat; map.lon = m.shownLon; map.follow = id; map.zoom = Math.max(map.zoom, 15); map.dirty = true; } break; }
+    case 'trail': map.trail = !map.trail; renderSheet(); map.dirty = true; break;
+    case 'navigate': { var m2 = memberById(c, id); if (m2) N.openMap(m2.shownLat, m2.shownLon, dispName(m2)); break; }
+    case 'invite': closeCircleMenu(); openInvite(); break;
+    case 'add-place': startAddPlace(); break;
+    case 'add-here': { stopAddPlace(); var ll = toLatLon(map.W / 2, map.H / 2); openPlaceForm(null, ll.lat, ll.lon); break; }
+    case 'add-here-me': { stopAddPlace(); var o = S.gps || S.origin; openPlaceForm(null, o.lat, o.lon); break; }
+    case 'add-cancel': stopAddPlace(); animateSheetTo(1); break;
+    case 'edit-place': { var p = placeById(c, id); if (p) openPlaceForm(p); break; }
+    case 'save-place': savePlace(); break;
+    case 'delete-place': if (confirm(T('deletePlaceConfirm'))) { c.places = c.places.filter(function (x) { return x.id !== id; }); c.members.forEach(function (mm) { if (mm.atPlace === id) mm.atPlace = null; }); closeModal(); animateSheetTo(1); renderSheet(); save(); } break;
+    case 'close-modal': closeModal(); if (!ui.sheet) animateSheetTo(1); break;
+    case 'switch-circle': S.active = Number(a.getAttribute('data-i')); ui.selected = null; map.follow = null; closeCircleMenu(); renderAll(); fitAll(); save(); break;
+    case 'new-circle': closeCircleMenu(); textModal(T('newCircle'), T('circleName'), '', 'save-circle'); break;
+    case 'save-circle': { var cn = ($('tm-text').value || '').trim(); closeModal(); if (cn) { makeCircle(cn); S.active = S.circles.length - 1; ui.selected = null; save(); renderAll(); fitAll(); } break; }
+    case 'join-circle': closeCircleMenu(); toast(T('joinNotYet')); break;
+    case 'rename-circle': closeCircleMenu(); textModal(T('renameCircle'), T('newName'), c.name, 'save-rename'); break;
+    case 'save-rename': { var rn = ($('tm-text').value || '').trim(); if (rn) c.name = rn; closeModal(); renderAll(); save(); break; }
+    case 'leave-circle': closeCircleMenu(); if (confirm(T('leaveConfirm', { c: c.name }))) { S.circles.splice(S.active, 1); S.active = 0; renderAll(); fitAll(); save(); } break;
+    case 'manage-places': goTab('location'); ui.sheetTab = 'places'; ui.selected = null; animateSheetTo(1); renderSheet(); break;
+    case 'edit-name': textModal(T('myName'), T('name'), S.meName, 'save-name'); break;
+    case 'save-name': { var nn = ($('tm-text').value || '').trim(); S.meName = nn; closeModal(); save(); renderAll(); break; }
+    case 'back': closePage(); break;
+    case 'sub': openPage(a.getAttribute('data-page')); break;
+    case 'trip': { var ti = Number(a.getAttribute('data-i')); if (ti >= 0) openPage('trip', { m: Number(a.getAttribute('data-m')), i: ti }); break; }
+    case 'trip-filter': ui.tripFilter = id || 0; renderPage(); break;
+    case 'inbox-seg': ui.inboxSeg = a.getAttribute('data-v'); lastPageKey = 'inbox-seg'; renderPage(); break;
+    case 'checkin': checkIn(); break;
+    case 'send-chat': sendChat(); break;
+    case 'clear-alerts': c.events = []; c.unread = 0; updateBadges(); renderPage(); save(); break;
+    case 'perm': N.requestLocation(); break;
+    case 'app-settings': N.appSettings(); break;
+    case 'phone-sos': N.safety(); break;
+    case 'clear-tiles': N.clearTiles(); toast(T('clearedMap')); setTimeout(renderPage, 600); break;
+    case 'tile-save': { var u = ($('tile-url').value || '').trim(); if (!/^https:\/\/.+\{z\}.*\{x\}.*\{y\}/.test(u)) { toast(T('tileBad')); break; } S.tileUrl = u; map.tiles = {}; map.tileCount = 0; save(); toast(T('saved')); map.dirty = true; break; }
+    case 'tile-reset': S.tileUrl = DEFAULT_TILE; map.tiles = {}; map.tileCount = 0; save(); renderPage(); map.dirty = true; break;
+    case 'set-opt': {
+      var key = a.getAttribute('data-key'), val = a.getAttribute('data-val');
+      if (key === 'retention' || key === 'speedLimit') val = Number(val);
+      S[key] = val; save();
+      if (key === 'lang') { resolveLang(); applyStatic(); renderAll(); break; }
+      if (key === 'theme') applyTheme();
+      if (key === 'retention') prune(now());
+      renderPage(); if (key === 'units') renderSheet();
+      break;
+    }
+    case 'reset': if (confirm(T('resetConfirm'))) { localStorage.removeItem(KEY); location.reload(); } break;
+    case 'use-fallback': if (!S.seeded) { var f = fallbackSpot(); seed(f.lat, f.lon, true); map.lat = f.lat; map.lon = f.lon; renderAll(); fitAll(); } break;
+  }
+});
+document.addEventListener('change', function (e) {
+  var t = e.target;
+  if (t.getAttribute('data-set')) {
+    var k = t.getAttribute('data-set'); S[k] = t.checked;
+    if (k === 'driveDetect' && !t.checked && S.myTrip) endMyTrip(now());
+    syncMe(now()); save(); updateChips(); renderSheet(); map.dirty = true;
+  }
+  if (t.getAttribute('data-notif')) { S.notif[t.getAttribute('data-notif')] = t.checked; save(); if (t.getAttribute('data-notif') === 'speed') renderPage(); }
+});
+document.addEventListener('input', function (e) {
+  if (e.target.id === 'pl-rad' && draft) { draft.radius = Math.round(sliderToRad(Number(e.target.value)) * 10) / 10; $('pl-rad-label').textContent = fmtDist(draft.radius); map.dirty = true; }
+  if (e.target.id === 'pl-name' && draft) { draft.name = e.target.value; map.dirty = true; }
+});
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Enter') return;
+  if (e.target.id === 'chat-text') sendChat();
+  if (e.target.id === 'tm-text') { var b = document.querySelector('.modal-card .btn.primary'); if (b) b.click(); }
+});
+$('circle-pill').addEventListener('click', function () { if ($('circle-menu').classList.contains('hidden')) openCircleMenu(); else closeCircleMenu(); });
+$('btn-checkin').addEventListener('click', checkIn);
+$('gps-chip').addEventListener('click', function () { N.requestLocation(); });
+$('fab-locate').addEventListener('click', function () { var o = S.gps || S.origin; if (o) { map.lat = o.lat; map.lon = o.lon; map.zoom = Math.max(map.zoom, 15.5); map.follow = null; map.dirty = true; } else N.requestLocation(); });
+$('fab-fit').addEventListener('click', fitAll);
+$('modal').addEventListener('click', function (e) { if (e.target.id === 'modal') { closeModal(); if (!ui.sheet) animateSheetTo(1); } });
+
+App.back = function () {
+  if (ui.modal) { closeModal(); if (!ui.sheet) animateSheetTo(1); return true; }
+  if (!$('circle-menu').classList.contains('hidden')) { closeCircleMenu(); return true; }
+  if (ui.adding) { stopAddPlace(); animateSheetTo(1); return true; }
+  if (ui.pages.length) { closePage(); return true; }
+  if (ui.tab !== 'location') { goTab('location'); return true; }
+  if (ui.selected) { ui.selected = null; map.follow = null; renderSheet(); map.dirty = true; return true; }
+  return false;
+};
+
+// ------------------------------------------------------------------ render all
+function applyStatic() {
+  document.querySelectorAll('[data-t]').forEach(function (el) { el.textContent = T(el.getAttribute('data-t')); });
+  document.querySelectorAll('[data-icon]').forEach(function (el) { el.innerHTML = icon(el.getAttribute('data-icon')); });
+  $('fab-locate').innerHTML = icon('locate'); $('fab-locate').setAttribute('aria-label', T('locate'));
+  $('fab-fit').innerHTML = icon('fit'); $('fab-fit').setAttribute('aria-label', T('fitAll'));
+  $('btn-checkin').innerHTML = icon('check', 'sm') + esc(T('checkin'));
+  document.querySelector('#sheet-tabs [data-st="people"]').textContent = T('people');
+  document.querySelector('#sheet-tabs [data-st="places"]').textContent = T('places');
+  document.querySelector('#circle-pill .caret').innerHTML = icon('down');
+  document.title = T('appName');
+}
+function refreshUi() {
+  updateBadges();
+  var ae = document.activeElement, typing = ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT');
+  if (!typing && ui.tab === 'location' && !ui.pages.length && !ui.modal) renderSheet();
+  liveRefreshPage(); updateChips();
+}
+function renderAll() { renderSheet(); renderPage(); refreshUi(); map.dirty = true; }
+
+// ------------------------------------------------------------------ start
+S = load() || defaults();
+var d0 = defaults(); Object.keys(d0).forEach(function (k) { if (S[k] === undefined) S[k] = d0[k]; });
+Object.keys(d0.notif).forEach(function (k) { if (S.notif[k] === undefined) S.notif[k] = d0.notif[k]; });
+S.gps = null; S.myTrip = null;
+resolveLang(); applyTheme(); applyStatic();
+try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function (e) { if (!hasNative) { sys.dark = e.matches; applyTheme(); } }); } catch (e) { }
+if (!hasNative) { online = navigator.onLine !== false; window.addEventListener('online', function () { App.onNetwork(true); }); window.addEventListener('offline', function () { App.onNetwork(false); }); }
+if (S.seeded && S.origin) { map.lat = S.origin.lat; map.lon = S.origin.lon; map.zoom = 13.5; }
+else { var fs = fallbackSpot(); map.lat = fs.lat; map.lon = fs.lon; }
+window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()[ui.sheet]); });
+document.addEventListener('visibilitychange', function () { if (document.hidden) save(); else tick(); });
+resize(); setSheetH(sheetStops()[ui.sheet]); renderAll();
+requestAnimationFrame(loop);
+if (!hasNative) {
+  browserGeo();
+  if (navigator.getBattery) navigator.getBattery().then(function (b) {
+    function upd() { App.onBattery(b.level * 100, b.charging); }
+    upd(); b.addEventListener('levelchange', upd); b.addEventListener('chargingchange', upd);
+  }).catch(function () { });
+}
+setTimeout(function () {
+  if (!S.seeded) { var f = fallbackSpot(); seed(f.lat, f.lon, true); map.lat = f.lat; map.lon = f.lon; renderAll(); }
+  if (!gotFix) setTimeout(fitAll, 50);
+}, hasNative ? 8000 : 1500);
+if (S.seeded) setTimeout(fitAll, 60);
+setInterval(tick, 1000);
+setInterval(save, 5000);
+
+// preview hooks for checking screens in a desktop browser: index.html#demo, #tab=trips, #page=notif
+if (!hasNative) setTimeout(function () {
+  var hsh = location.hash || '';
+  if (/demo/.test(hsh) && S.seeded) {
+    var c = circle(), m = me(c), t = now(), o = S.origin;
+    if (!c.places.length) { c.places.push(newPlace(LANG === 'ko' ? '우리 집' : 'Home', 'home', o.lat, o.lon, R.DEFAULT_PLACE_RADIUS)); c.places.push(newPlace(LANG === 'ko' ? '회사' : 'Work', 'work', o.lat + 0.02, o.lon + 0.03, 250)); }
+    if (!m.trips.length) {
+      var path = []; for (var i = 0; i <= 30; i++) path.push([o.lat + 0.02 * i / 30 + Math.sin(i / 4) * 0.002, o.lon + 0.03 * i / 30]);
+      m.trips.push({ start: t - 3 * 3600, end: t - 3 * 3600 + 1500, from: c.places[0].name, to: c.places[1].name, dist: 12400, top: 72, path: path });
+      m.trips.push({ start: t - 27 * 3600, end: t - 27 * 3600 + 840, from: c.places[1].name, to: c.places[0].name, dist: 5100, top: 55, path: path.slice().reverse() });
+    }
+    if (!c.events.length) { pushEvent(c, 'arrive', m.id, T('evArrive', { who: who(m), p: c.places[0].name }), true); pushEvent(c, 'checkin', m.id, T('evCheckin', { who: who(m), p: c.places[1].name }), true); }
+    save(); renderAll();
+  }
+  var mt = hsh.match(/tab=(\w+)/), mp = hsh.match(/page=(\w+)/);
+  if (mt) goTab(mt[1]);
+  if (mp) openPage(mp[1]);
+}, 1700);
+window.__circling = { S: function () { return S; }, ui: ui, map: map };
+})();

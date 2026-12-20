@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">서클링</string>
+    <string name="ch_places">도착·출발 알림</string>
+    <string name="ch_general">일반 알림</string>
+    <string name="share_title">공유하기</string>
+</resources>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Circling: white pin with three concentric rings, kept inside the 66dp safe circle -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M54,22a28,28 0,1 1,0 56a28,28 0,1 1,0 -56z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.32" />
+    <path
+        android:pathData="M54,29a21,21 0,1 1,0 42a21,21 0,1 1,0 -42z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.5" />
+    <path
+        android:pathData="M54,36a14,14 0,1 1,0 28a14,14 0,1 1,0 -28z"
+        android:strokeWidth="1.6"
+        android:strokeColor="#FFFFFF"
+        android:strokeAlpha="0.7" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M54,67C51,63.5 44,56 44,49A10,10 0,1 1,64 49C64,56 57,63.5 54,67Z M50,49a4,4 0,1 0,8 0a4,4 0,1 0,-8 0Z" />
+</vector>

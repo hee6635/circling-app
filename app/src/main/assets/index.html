@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Circling</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="map"></canvas>
+  <div id="crosshair" class="hidden"><div class="cross-dot"></div></div>
+
+  <div id="chips">
+    <div id="net-chip" class="float-chip hidden"></div>
+    <div id="gps-chip" class="float-chip hidden"></div>
+  </div>
+  <div id="map-fabs">
+    <button class="fab" id="fab-locate"></button>
+    <button class="fab" id="fab-fit"></button>
+  </div>
+  <div id="map-actions">
+    <button class="pill-btn" id="btn-checkin"></button>
+  </div>
+  <div id="banner" class="hidden"></div>
+
+  <section id="sheet">
+    <div id="sheet-grab">
+      <div class="grip"></div>
+      <div id="sheet-top"><button id="circle-pill"><span id="circle-name"></span><span class="caret"></span></button></div>
+      <div id="sheet-tabs" class="seg">
+        <button data-st="people" class="on"></button>
+        <button data-st="places"></button>
+      </div>
+    </div>
+    <div id="sheet-body"></div>
+  </section>
+  <div id="circle-menu" class="hidden"></div>
+
+  <section id="page" class="hidden"></section>
+
+  <nav id="bottomnav">
+    <button data-tab="location" class="on"><span class="ni" data-icon="pin"></span><span class="nl" data-t="tabLocation"></span></button>
+    <button data-tab="trips"><span class="ni" data-icon="route"></span><span class="nl" data-t="tabTrips"></span></button>
+    <button data-tab="inbox"><span class="ni" data-icon="chat"></span><span class="nl" data-t="tabInbox"></span><span class="badge hidden" id="inbox-badge"></span></button>
+    <button data-tab="settings"><span class="ni" data-icon="gear"></span><span class="nl" data-t="tabSettings"></span></button>
+  </nav>
+
+  <div id="modal" class="hidden"></div>
+  <div id="toast" class="hidden"></div>
+</div>
+<script src="i18n.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

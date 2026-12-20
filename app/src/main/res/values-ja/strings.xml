@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">サークリング</string>
+    <string name="ch_places">到着・出発のお知らせ</string>
+    <string name="ch_general">一般のお知らせ</string>
+    <string name="share_title">共有</string>
+</resources>
