@@ -479,6 +479,12 @@ function prepareStyle(raw, dark) {
   var st = JSON.parse(JSON.stringify(raw)), label = ['coalesce', ['get', 'name:' + LANG], ['get', 'name']];
   st.layers.forEach(function (l) {
     if (l.paint) Object.keys(l.paint).forEach(function (k) { if (/color/.test(k)) l.paint[k] = tintValue(l.paint[k], dark); });
+    // buildings get their own soft gray-sage so they stand out from the land (the tint alone would erase them)
+    if (/^building/.test(l.id) && l.type === 'fill') {
+      l.paint['fill-color'] = dark ? ['interpolate', ['linear'], ['zoom'], 14, '#232C28', 17, '#2B3531'] : ['interpolate', ['linear'], ['zoom'], 14, '#E8EBE6', 17, '#DDE2DC'];
+      l.paint['fill-outline-color'] = dark ? '#36423D' : '#CBD3CC';
+      if (l.id === 'building-top') l.paint['fill-opacity'] = ['interpolate', ['linear'], ['zoom'], 13, 0, 15, 1];
+    }
     if (l.layout && l.layout['text-field'] && JSON.stringify(l.layout['text-field']).indexOf('name') >= 0) l.layout['text-field'] = label;
     // calm map: no 3D buildings, shop/POI icons or road-number shields (people and places stay the focus)
     if (l.type === 'fill-extrusion' || /poi|shield|aerodrome_label|housenum/.test(l.id)) l.layout = Object.assign(l.layout || {}, { visibility: 'none' });
