@@ -48,6 +48,7 @@ jobs:
       - name: Build
         env:
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KAKAO_NATIVE_KEY: ${{ secrets.KAKAO_NATIVE_KEY }}
           VERSION_CODE: ${{ github.run_number }}
         run: gradle --no-daemon assembleRelease
 

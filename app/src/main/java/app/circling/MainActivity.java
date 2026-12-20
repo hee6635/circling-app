@@ -14,6 +14,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.RectF;
 import android.location.Address;
 import android.location.Geocoder;
 import android.location.Location;
@@ -39,6 +40,9 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import org.json.JSONArray;
 
 import org.json.JSONObject;
 
@@ -59,7 +63,9 @@ public class MainActivity extends Activity {
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<String> pending = new ArrayList<>();
-    private WebView web;
+    private PassThroughWebView web;
+    /** Native Kakao map under the page (null when the app was built without a native key). */
+    private NativeMap nmap;
     private LocationManager lm;
     private TileCache tiles;
     private boolean pageReady = false;
@@ -91,9 +97,16 @@ public class MainActivity extends Activity {
         tiles = new TileCache(this);
         createChannels();
 
-        web = new WebView(this);
-        web.setBackgroundColor(Color.TRANSPARENT);
-        setContentView(web);
+        web = new PassThroughWebView(this);
+        FrameLayout root = new FrameLayout(this);
+        if (NativeMap.available()) {
+            try {
+                nmap = new NativeMap(this, this::js);
+                root.addView(nmap.view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+            } catch (Throwable t) { nmap = null; }
+        }
+        root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -167,6 +180,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (nmap != null) nmap.resume();
         startLocation();
         js("App.onResume&&App.onResume()");
     }
@@ -174,6 +188,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (nmap != null) nmap.pause();
         stopLocation();
         js("App.onPause&&App.onPause()");
     }
@@ -184,6 +199,7 @@ public class MainActivity extends Activity {
         if (netCb != null) {
             try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCb); } catch (Exception ignored) { }
         }
+        if (nmap != null) nmap.finish();
         if (web != null) web.destroy();
         super.onDestroy();
     }
@@ -332,6 +348,52 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ bridge
 
     private final class Bridge {
+        // ---- native Kakao map (under the page)
+        @JavascriptInterface
+        public boolean nativeMapAvailable() { return nmap != null; }
+
+        @JavascriptInterface
+        public void nativeMapShow(double lat, double lon, int level) {
+            main.post(() -> { if (nmap == null) return; nmap.show(lat, lon, level); web.setPassThrough(true); });
+        }
+
+        @JavascriptInterface
+        public void nativeMapHide() {
+            main.post(() -> { web.setPassThrough(false); if (nmap != null) nmap.hide(); });
+        }
+
+        @JavascriptInterface
+        public void nativeMapMove(double lat, double lon, int level, int ms) {
+            main.post(() -> { if (nmap != null) nmap.move(lat, lon, level, ms); });
+        }
+
+        @JavascriptInterface
+        public void nativeMapPadding(float topCss, float bottomCss) {
+            float d = getResources().getDisplayMetrics().density;
+            main.post(() -> { if (nmap != null) nmap.padding(Math.round(topCss * d), Math.round(bottomCss * d)); });
+        }
+
+        @JavascriptInterface
+        public void nativeMapType(String type) {
+            main.post(() -> { if (nmap != null) nmap.setType(type); });
+        }
+
+        /** The page's UI boxes in CSS px, [[left, top, right, bottom], ...]; full = a page or pop-up covers the map. */
+        @JavascriptInterface
+        public void setHitAreas(String json, boolean full) {
+            float d = getResources().getDisplayMetrics().density;
+            List<RectF> rects = new ArrayList<>();
+            try {
+                JSONArray a = new JSONArray(json);
+                for (int i = 0; i < a.length(); i++) {
+                    JSONArray r = a.getJSONArray(i);
+                    rects.add(new RectF((float) r.getDouble(0) * d, (float) r.getDouble(1) * d, (float) r.getDouble(2) * d, (float) r.getDouble(3) * d));
+                }
+            } catch (Exception ignored) { }
+            web.setHits(rects);
+            web.setFullScreen(full);
+        }
+
         @JavascriptInterface
         public void notify(String title, String text, boolean place) {
             NotificationManager nm = getSystemService(NotificationManager.class);

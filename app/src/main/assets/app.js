@@ -205,7 +205,7 @@ var KEY = 'circling.v1';
 var S = null;
 function defaults() {
   return {
-    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '', kakaoKey: '', mePhoto: '',
+    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '', kakaoKey: '', mePhoto: '', nativeMap: true,
     sharing: true, driveDetect: true, notif: { arrive: true, leave: true, battery: true, chat: true, speed: false, brake: false }, speedLimit: null,
     origin: null, originFallback: true, seeded: false, gps: null, phoneBattery: -1, phoneCharging: false, myTrip: null, addr: {}, lastTick: now(), lastPrune: 0
   };
@@ -514,11 +514,13 @@ function x2lon(x) { return x * 360 - 180; }
 function y2lat(y) { var n = Math.PI - 2 * Math.PI * y; return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))); }
 function ws(z) { return 512 * Math.pow(2, z); }
 function toScreen(lat, lon) {
+  if (map.engine === 'kn') { var wn = ws(kn.zoom); return [kn.cx + (lon2x(lon) - lon2x(kn.lon)) * wn, kn.cy + (lat2y(lat) - lat2y(kn.lat)) * wn]; }
   if (map.engine === 'kakao' && kk.map) { var kp = kk.map.getProjection().containerPointFromCoords(new kakao.maps.LatLng(lat, lon)); return [kp.x, kp.y]; }
   if (map.gl) { var p = map.gl.project([lon, lat]); return [p.x, p.y]; }
   var w = ws(map.zoom); return [map.W / 2 + (lon2x(lon) - lon2x(map.lon)) * w, map.H / 2 + (lat2y(lat) - lat2y(map.lat)) * w];
 }
 function toLatLon(sx, sy) {
+  if (map.engine === 'kn') { var wk = ws(kn.zoom); return { lon: x2lon(lon2x(kn.lon) + (sx - kn.cx) / wk), lat: y2lat(lat2y(kn.lat) + (sy - kn.cy) / wk) }; }
   if (map.engine === 'kakao' && kk.map) { var kc = kk.map.getProjection().coordsFromContainerPoint(new kakao.maps.Point(sx, sy)); return { lat: kc.getLat(), lon: kc.getLng() }; }
   if (map.gl) { var ll = map.gl.unproject([sx, sy]); return { lat: ll.lat, lon: ll.lng }; }
   var w = ws(map.zoom); return { lon: x2lon(lon2x(map.lon) + (sx - map.W / 2) / w), lat: y2lat(lat2y(map.lat) + (sy - map.H / 2) / w) };
@@ -768,7 +770,7 @@ function set3d(on) {
   update3dButtons();
 }
 function update3dButtons() {
-  var k = map.engine === 'kakao';
+  var k = map.engine !== 'gl';
   var b = $('fab-3d'); if (b) { b.textContent = map.is3d ? '2D' : '3D'; b.setAttribute('aria-label', map.is3d ? '2D' : '3D'); b.classList.toggle('hidden', k); }
   var cp = $('fab-compass'); if (!cp) return;
   var bearing = map.gl ? map.gl.getBearing() : 0;
@@ -810,6 +812,7 @@ function syncCamera() {
   var c = map.cam;
   if (Math.abs(c.lat - map.lat) < 1e-7 && Math.abs(c.lon - map.lon) < 1e-7 && Math.abs(c.zoom - map.zoom) < 1e-4) return;
   if (map.engine === 'kakao' && kk.map) { kakaoSync(); return; }
+  if (map.engine === 'kn') { knMove(map.lat, map.lon, map.zoom, reduced ? 0 : Math.abs(c.zoom - map.zoom) > 1.5 ? 900 : 480); return; }
   if (!map.gl) return;
   var to = { center: [map.lon, map.lat], zoom: map.zoom };
   map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
@@ -942,11 +945,12 @@ function followStep() {
   if (!map.follow || !S.seeded) return;
   var fm = memberById(circle(), map.follow); if (!fm) return;
   var p = dispPos(fm);
-  var busy = map.engine === 'kakao' ? Date.now() < (kk.easeUntil || 0) : map.gl && map.gl.isEasing && map.gl.isEasing();
+  var busy = map.engine === 'kn' ? kn.moving || Date.now() < kn.busyUntil : map.engine === 'kakao' ? Date.now() < (kk.easeUntil || 0) : map.gl && map.gl.isEasing && map.gl.isEasing();
   if (busy) return;
   var mpp = 78271.51696 * Math.cos(rad(p[0])) / Math.pow(2, map.zoom), off = dist(map.lat, map.lon, p[0], p[1]) / mpp;
   if (off < 0.3) return;
   if (off > 160) { map.lat = p[0]; map.lon = p[1]; return; }   // far away: glide the camera over (syncCamera)
+  if (map.engine === 'kn') { knMove(p[0], p[1], map.zoom, 0); return; }
   map.lat = p[0]; map.lon = p[1]; map.cam = { lat: p[0], lon: p[1], zoom: map.zoom };
   if (map.engine === 'kakao' && kk.map) kk.map.setCenter(new kakao.maps.LatLng(p[0], p[1]));
   else if (map.gl) map.gl.jumpTo({ center: [p[1], p[0]] });
@@ -974,6 +978,7 @@ function followStep() {
   ctx.fillStyle = isDark ? '#94A29C' : '#667'; ctx.fillText(at, 8, by - 5);
 }
 function loop() {
+  if (map.engine === 'kn') knFrame();
   gliding = false; followStep(); syncCamera();
   if (gliding) map.dirty = true;
   if (map.dirty) { map.dirty = false; gliding = false; try { drawMap(); } catch (e) { console.error(e); } if (gliding) map.dirty = true; }
@@ -1063,18 +1068,102 @@ function initKakao() {
   kk.ready = true; kk.loading = false;
   layoutKakao(); checkEngine();
 }
+// ------------------------------------------------------------------ native Kakao map (Android, under the page)
+/** The app draws its page with a transparent background over Kakao's native map. Touches outside the page's
+ *  boxes (sheet, tab bar, buttons, pins) go straight to the map, so dragging and pinching are native. */
+var kn = { avail: false, ready: false, lat: 37.5665, lon: 126.978, zoom: 15, kz: null, cx: 0, cy: 0, busyUntil: 0, moving: false, err: 0, hitSig: '', pad: -1, type: '' };
+try { kn.avail = !!(window.Android && Android.nativeMapAvailable && Android.nativeMapAvailable()); } catch (e) { }
+function wantNative() { return kn.avail && S.nativeMap !== false && online && !map.forceGl && Date.now() - kn.err > 120000 && inKorea(map.lat, map.lon); }
+function knLevel(z) { return clamp(Math.round(z - (kn.kz == null ? -1 : kn.kz)), 6, 21); }
+function knShow() {
+  kn.cx = window.innerWidth / 2; kn.pad = -1; layoutKakao();
+  try { Android.nativeMapShow(map.lat, map.lon, knLevel(map.zoom)); } catch (e) { }
+  knType(); knMove(map.lat, map.lon, map.zoom, 0); kn.hitSig = ''; knFrame();
+}
+function knHide() {
+  try { Android.nativeMapHide(); } catch (e) { }
+  canvas.classList.remove('kn-hide'); kn.moving = false;
+}
+function knType() { var t = S.mapStyle === 'satellite' ? 'hybrid' : 'basic'; if (t !== kn.type) { kn.type = t; try { Android.nativeMapType(t); } catch (e) { } } }
+function knMove(lat, lon, zoom, ms) {
+  var L = knLevel(zoom);
+  kn.lat = lat; kn.lon = lon; kn.zoom = L + (kn.kz == null ? -1 : kn.kz);
+  map.lat = lat; map.lon = lon; map.zoom = kn.zoom; map.cam = { lat: lat, lon: lon, zoom: map.zoom }; map.dirty = true;
+  if (ms > 0) { kn.busyUntil = Date.now() + ms + 150; canvas.classList.add('kn-hide'); }   // pins wait until the glide lands
+  try { Android.nativeMapMove(lat, lon, L, ms | 0); } catch (e) { }
+}
+function knPadding(visH) {
+  if (map.engine !== 'kn') return;
+  var bottom = Math.max(0, window.innerHeight - visH);
+  kn.cy = visH / 2; kn.cx = window.innerWidth / 2;
+  if (Math.abs(bottom - kn.pad) < 2) return;
+  kn.pad = bottom; map.dirty = true;
+  try { Android.nativeMapPadding(0, bottom); } catch (e) { }
+}
+/** Which parts of the screen the page keeps for itself: its UI boxes, plus the pins (so a tap on a face selects it). */
+function knFrame() {
+  if (kn.moving === false && canvas.classList.contains('kn-hide') && Date.now() > kn.busyUntil + 400) canvas.classList.remove('kn-hide');
+  var full = ui.tab !== 'location' || !$('page').classList.contains('hidden') || !$('modal').classList.contains('hidden') || !$('circle-menu').classList.contains('hidden');
+  var rs = [];
+  if (!full) {
+    document.querySelectorAll('[data-native-hit]').forEach(function (el) {
+      if (el.classList.contains('hidden')) return;
+      var r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return;
+      rs.push([Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]);
+    });
+    if (!canvas.classList.contains('kn-hide')) hitAvatars.forEach(function (h) { rs.push([Math.round(h.x - 30), Math.round(h.y - 34), Math.round(h.x + 30), Math.round(h.y + 30)]); });
+  }
+  var sig = (full ? 'F' : '') + JSON.stringify(rs);
+  if (sig === kn.hitSig) return;
+  kn.hitSig = sig;
+  try { Android.setHitAreas(JSON.stringify(rs), full); } catch (e) { }
+}
+App.onNativeReady = function () { kn.ready = true; knType(); };
+App.onNativeError = function (msg) {
+  console.warn('native map', msg); kn.err = Date.now(); kn.ready = false;
+  if (map.engine === 'kn') switchEngine(wantKakao() ? 'kakao' : 'gl');
+  toast(T('nativeMapFail'));
+};
+App.onNativeMoveStart = function (user) {
+  if (!user || map.engine !== 'kn') return;
+  kn.moving = true; map.follow = null; closeCircleMenu(); canvas.classList.add('kn-hide');
+};
+App.onNativeMoveEnd = function (lat, lon, level, mpp, cx, cy, user) {
+  if (map.engine !== 'kn') return;
+  kn.lat = lat; kn.lon = lon;
+  if (mpp > 0) { kn.zoom = Math.log2(78271.51696 * Math.cos(rad(lat)) / mpp); kn.kz = kn.zoom - level; }
+  else kn.zoom = level + (kn.kz == null ? -1 : kn.kz);
+  if (cx > 0) kn.cx = cx; if (cy > 0) kn.cy = cy;
+  if (user || Date.now() > kn.busyUntil - 150) {
+    map.lat = lat; map.lon = lon; map.zoom = kn.zoom; map.cam = { lat: lat, lon: lon, zoom: map.zoom };
+  }
+  if (user) { kn.moving = false; kn.busyUntil = 0; }
+  map.dirty = true;
+  if (Date.now() - kk.lastCheck > 1500) checkEngine();   // dragged out of Korea: hand over to MapLibre
+};
+App.onNativeTap = function (x, y) { if (map.engine === 'kn') onMapTap(x, y); };
+App.onNativeLongPress = function (lat, lon) {
+  if (map.engine !== 'kn' || ui.adding) return;
+  lpAt = Date.now(); N.vibrate(18); openSpot(lat, lon);
+};
+// a tap on a pin lands on the page (its box is kept), not on the map
+$('app').addEventListener('click', function (e) { if (map.engine === 'kn' && (e.target.id === 'app' || e.target.id === 'map')) onMapTap(e.clientX, e.clientY); });
+
 function wantKakao() { return kk.ready && online && !map.forceGl && inKorea(map.lat, map.lon); }
 function checkEngine() {
   kk.lastCheck = Date.now();
   if (!kk.ready) loadKakao();
-  var want = wantKakao() ? 'kakao' : 'gl';
+  var want = wantNative() ? 'kn' : wantKakao() ? 'kakao' : 'gl';
   if (want !== map.engine) switchEngine(want);
 }
 function switchEngine(to) {
-  map.engine = to;
-  var k = to === 'kakao';
-  $('kmap').classList.toggle('off', !k); $('gl').classList.toggle('off', k);
-  if (k) {
+  var was = map.engine; map.engine = to;
+  var k = to === 'kakao', n = to === 'kn';
+  $('kmap').classList.toggle('off', !k); $('gl').classList.toggle('off', k || n);
+  document.documentElement.classList.toggle('kn', n);
+  if (was === 'kn' && !n) knHide();
+  if (n) knShow();
+  else if (k) {
     kk.map.relayout();
     kk.map.setLevel(levelFromZoom(map.zoom, map.lat));
     kk.map.setCenter(new kakao.maps.LatLng(map.lat, map.lon));
@@ -1086,13 +1175,15 @@ function switchEngine(to) {
   map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
   update3dButtons(); map.dirty = true;
 }
-function applyKakaoType() { if (kk.map) kk.map.setMapTypeId(S.mapStyle === 'satellite' ? kakao.maps.MapTypeId.HYBRID : kakao.maps.MapTypeId.ROADMAP); }
+function applyKakaoType() {
+  if (map.engine === 'kn') knType(); if (kk.map) kk.map.setMapTypeId(S.mapStyle === 'satellite' ? kakao.maps.MapTypeId.HYBRID : kakao.maps.MapTypeId.ROADMAP); }
 /** Kakao's copyright must stay visible, so its map ends where the sheet begins (re-laid out when the sheet settles). */
 function layoutKakao() {
   var el = $('kmap'); if (!el) return;
   var visH = Math.max(200, window.innerHeight - NAV_H - sheet.h + 18);
   el.style.height = visH + 'px';
   if (kk.map) kk.map.relayout();
+  knPadding(visH);
   // MapLibre spans the whole screen: pad it so its centre is the middle of the part you can see
   if (map.gl) { var gh = map.gl.getContainer().clientHeight; map.gl.setPadding({ top: 0, left: 0, right: 0, bottom: Math.max(0, gh - visH) }); }
 }
@@ -1571,6 +1662,7 @@ function pageBody(p) {
           '<div class="muted">' + esc(T('savedMapHint')) + '</div><button class="btn wide" data-act="clear-tiles">' + esc(T('clearSavedMap')) + '</button>';
       } else h += '<div class="muted">' + esc(T('savedMapHint')) + '<br>' + esc(T('savedMapApp')) + '</div>';
       h += '</div><div class="section-title">' + esc(T('mapStyle')) + '</div>' + optList('mapStyle', [['liberty', T('styleLiberty')], ['positron', T('stylePositron')], ['satellite', T('styleSatellite')], ['custom', T('styleCustom')]], styleName());
+      if (kn.avail) h += '<div class="card">' + toggleRow(T('nativeMap'), T('nativeMapSub'), 'data-set="nativeMap"', S.nativeMap) + '</div>';
       h += '<div class="section-title">' + esc(T('kakaoKey')) + '</div><div class="card"><div class="field" style="margin-top:0"><input type="text" id="kk-key" value="' + esc(S.kakaoKey || '') + '" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="' + esc(kakaoKey() ? T('kakaoBuiltIn') : 'JavaScript key') + '"></div>' +
         '<div class="muted">' + esc(T('kakaoHint')) + '</div><div class="btn-row" style="margin-top:10px"><button class="btn primary" data-act="kk-save">' + esc(T('save')) + '</button></div></div>';
       h += '<div class="section-title">' + esc(T('maptilerKey')) + '</div><div class="card"><div class="field" style="margin-top:0"><input type="text" id="mt-key" value="' + esc(S.maptilerKey || '') + '" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="API key"></div>' +
@@ -1687,7 +1779,7 @@ function savePlace() {
 }
 function startAddPlace() {
   ui.adding = true; animateSheetTo(0); $('crosshair').classList.remove('hidden');
-  var bar = document.createElement('div'); bar.id = 'add-bar'; bar.className = 'card';
+  var bar = document.createElement('div'); bar.id = 'add-bar'; bar.className = 'card'; bar.setAttribute('data-native-hit', 'true');
   bar.style.cssText = 'position:absolute;left:12px;right:12px;top:12px;z-index:22;display:flex;gap:8px;align-items:center;box-shadow:var(--shadow-lg);animation:drop .42s var(--ease)';
   bar.innerHTML = '<div class="grow"><b>' + esc(T('pickSpotTitle')) + '</b><div class="muted">' + esc(T('pickSpotSub')) + '</div></div><button class="btn sm" data-act="add-here-me">' + esc(T('myLoc')) + '</button><button class="btn sm primary" data-act="add-here">' + esc(T('here')) + '</button><button class="icon-btn" data-act="add-cancel">' + icon('close') + '</button>';
   $('app').appendChild(bar);
@@ -1815,6 +1907,7 @@ document.addEventListener('change', function (e) {
   if (t.getAttribute('data-set')) {
     var k = t.getAttribute('data-set'); S[k] = t.checked;
     if (k === 'driveDetect' && !t.checked && S.myTrip) endMyTrip(now());
+    if (k === 'nativeMap') checkEngine();
     syncMe(now()); save(); updateChips(); renderSheet(); map.dirty = true;
   }
   if (t.getAttribute('data-notif')) { S.notif[t.getAttribute('data-notif')] = t.checked; save(); if (t.getAttribute('data-notif') === 'speed') renderPage(); }

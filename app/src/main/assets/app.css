@@ -53,6 +53,10 @@ input, select, textarea { font: inherit; letter-spacing: inherit; color: inherit
 :root.dark #gl { background: #141a18; }
 #kmap { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - var(--nav-h)); }
 #gl.off, #kmap.off { visibility: hidden; pointer-events: none; }
+/* native Kakao map underneath (Android): the page itself is see-through */
+html.kn, html.kn body { background: transparent !important; }
+#map { transition: opacity .16s ease-out; }
+#map.kn-hide { opacity: 0; transition: opacity .08s; }
 .k-av { display: flex; flex-direction: column; align-items: center; cursor: pointer; margin-bottom: -6px; }
 .k-av .bubble { position: relative; width: 61px; height: 61px; box-sizing: border-box; padding: 3.5px; border-radius: 50%; background: #fff;
   box-shadow: 0 3px 12px rgba(0,0,0,.28); z-index: 1; }

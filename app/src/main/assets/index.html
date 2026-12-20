@@ -16,21 +16,21 @@
   <div id="crosshair" class="hidden"><div class="cross-dot"></div></div>
 
   <div id="chips">
-    <div id="net-chip" class="float-chip hidden"></div>
-    <div id="gps-chip" class="float-chip hidden"></div>
+    <div id="net-chip" class="float-chip hidden" data-native-hit="true"></div>
+    <div id="gps-chip" class="float-chip hidden" data-native-hit="true"></div>
   </div>
   <div id="map-fabs">
-    <button class="fab hidden" id="fab-compass"></button>
-    <button class="fab" id="fab-layers"></button>
-    <button class="fab fab-text" id="fab-3d">3D</button>
-    <button class="fab" id="fab-locate"></button>
+    <button class="fab hidden" id="fab-compass" data-native-hit="true"></button>
+    <button class="fab" id="fab-layers" data-native-hit="true"></button>
+    <button class="fab fab-text" id="fab-3d" data-native-hit="true">3D</button>
+    <button class="fab" id="fab-locate" data-native-hit="true"></button>
   </div>
   <div id="map-actions">
-    <button class="pill-btn" id="btn-checkin"></button>
+    <button class="pill-btn" id="btn-checkin" data-native-hit="true"></button>
   </div>
-  <div id="banner" class="hidden"></div>
+  <div id="banner" class="hidden" data-native-hit="true"></div>
 
-  <section id="sheet">
+  <section id="sheet" data-native-hit="true">
     <div id="sheet-grab">
       <div class="grip"></div>
       <div id="sheet-top"><button id="circle-pill"><span id="circle-name"></span><span class="caret"></span></button></div>
@@ -45,7 +45,7 @@
 
   <section id="page" class="hidden"></section>
 
-  <nav id="bottomnav">
+  <nav id="bottomnav" data-native-hit="true">
     <button data-tab="location" class="on"><span class="ni" data-icon="pin"></span><span class="nl" data-t="tabLocation"></span></button>
     <button data-tab="trips"><span class="ni" data-icon="route"></span><span class="nl" data-t="tabTrips"></span></button>
     <button data-tab="inbox"><span class="ni" data-icon="chat"></span><span class="nl" data-t="tabInbox"></span><span class="badge hidden" id="inbox-badge"></span></button>
@@ -53,7 +53,7 @@
   </nav>
 
   <div id="modal" class="hidden"></div>
-  <div id="toast" class="hidden"></div>
+  <div id="toast" class="hidden" data-native-hit="true"></div>
   <input type="file" id="photo-input" accept="image/*" hidden>
 </div>
 <script src="vendor/maplibre-gl.js"></script>

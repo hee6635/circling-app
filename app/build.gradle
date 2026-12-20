@@ -4,6 +4,13 @@ plugins {
 
 def ksPath = System.getenv('KS_PATH')
 
+// Kakao native app key: local.properties (KAKAO_NATIVE_APP_KEY=...) on a PC, the KAKAO_NATIVE_KEY secret on GitHub.
+// With no key the app simply keeps the web maps.
+def localProps = new Properties()
+def lpFile = rootProject.file('local.properties')
+if (lpFile.exists()) lpFile.withInputStream { localProps.load(it) }
+def kakaoNativeKey = localProps.getProperty('KAKAO_NATIVE_APP_KEY') ?: System.getenv('KAKAO_NATIVE_KEY') ?: 'YOUR_NATIVE_APP_KEY'
+
 android {
     namespace 'app.circling'
     compileSdk 35
@@ -14,7 +21,11 @@ android {
         targetSdk 34
         versionCode((System.getenv('VERSION_CODE') ?: '1') as int)
         versionName '1.0.' + (System.getenv('VERSION_CODE') ?: '0')
+        buildConfigField 'String', 'KAKAO_NATIVE_KEY', "\"${kakaoNativeKey}\""
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
     }
+
+    buildFeatures { buildConfig true }
 
     signingConfigs {
         release {
@@ -38,4 +49,8 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+}
+
+dependencies {
+    implementation 'com.kakao.maps.open:android:2.15.2'
 }
