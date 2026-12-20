@@ -361,7 +361,7 @@ function updateBadges() {
 }
 
 // ------------------------------------------------------------------ my position (GPS)
-var gotFix = false, drvCount = 0, stopSince = null, permissionOk = true, online = true;
+var gotFix = false, drvCount = 0, stopSince = null, permissionOk = true, online = true, flyN = 0, jumpN = 0;
 function myKmh() { return S.gps && now() - S.gps.time < 30 ? Math.max(0, S.gps.speed) * 3.6 : 0; }
 function syncMe(t) {
   var g = S.gps;
@@ -370,7 +370,7 @@ function syncMe(t) {
     m.sharing = S.sharing; m.battery = S.phoneBattery; m.charging = S.phoneCharging;
     if (g) { m.lat = g.lat; m.lon = g.lon; m.speed = Math.max(0, g.speed); if (S.sharing) { m.shownLat = g.lat; m.shownLon = g.lon; m.lastSeen = g.time; } }
     var v = myKmh(), alt = g && g.alt != null ? g.alt : 0;
-    m.mode = v >= R.FLY_KMH || (v >= R.FLY_HIGH_KMH && alt >= R.FLY_ALT_M) ? 'fly' : S.myTrip && v >= R.DRIVE_KMH ? 'drive' : (v >= 2 ? 'walk' : 'stay');
+    m.mode = flyN >= 3 && (v >= R.FLY_KMH || (v >= R.FLY_HIGH_KMH && alt >= R.FLY_ALT_M)) ? 'fly' : S.myTrip && v >= R.DRIVE_KMH ? 'drive' : (v >= 2 ? 'walk' : 'stay');
   });
 }
 function bookkeep(m, c, t) {
@@ -397,15 +397,44 @@ function bookkeep(m, c, t) {
     if (!h || dist(h[1], h[2], m.shownLat, m.shownLon) > R.CRUMB_M) { m.history.push([t, m.shownLat, m.shownLon, Math.round(m.isMe ? myKmh() : m.speed * 3.6)]); if (m.history.length > 5000) m.history.shift(); }
   }
 }
+/** Removes out-and-back spikes (A ??far B ??back near A) that indoor position jumps left in the route. */
+function despike(hist) {
+  var changed = true, n0 = hist.length;
+  while (changed) {
+    changed = false;
+    for (var i = 1; i < hist.length - 1; i++) {
+      var a = hist[i - 1], b = hist[i], c = hist[i + 1], ab = dist(a[1], a[2], b[1], b[2]), bc = dist(b[1], b[2], c[1], c[2]), ac = dist(a[1], a[2], c[1], c[2]);
+      if (ab > 60 && bc > 60 && ac < 0.5 * Math.min(ab, bc)) { hist.splice(i, 1); changed = true; break; }
+    }
+  }
+  hist.forEach(function (h) { if (h[3] > 300) h[3] = 0; });
+  return n0 - hist.length;
+}
 window.App = window.App || {};
 App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
   var t = now(), first = !S.seeded;
   if (first) seed(lat, lon, false);
   else if (S.originFallback) { S.origin = { lat: lat, lon: lon }; S.originFallback = false; }
-  var prev = S.gps, spd = speed;
-  if (spd == null || spd < 0) spd = prev && t > prev.time ? dist(prev.lat, prev.lon, lat, lon) / (t - prev.time) : 0;
+  var prev = S.gps, hasSpd = speed != null && speed >= 0, spd = hasSpd ? speed : 0, posTime = t;
+  acc = acc > 0 ? acc : 50;
+  // Indoors the phone mixes GPS with Wi-Fi/cell positions that jump tens to hundreds of metres.
+  // Those jumps are not movement: drop worse fixes, hold still inside the accuracy, and distrust impossible speeds.
+  if (prev && !first) {
+    var gap = t - prev.time, dt = Math.max(0.5, t - (prev.posTime || prev.time)), d = dist(prev.lat, prev.lon, lat, lon), noise = acc + Math.min(prev.acc || 0, 100) * 0.5;
+    var hold = false;
+    if (gap < 120) {
+      if (acc > 40 && acc > (prev.acc || 0) * 2 && t - (prev.goodAt || 0) < 120 && !(hasSpd && speed > 3)) hold = true;          // much worse than a recent good fix
+      else if (d < noise * 0.9 && !(hasSpd && speed > 1.5)) hold = true;                                                      // still inside the uncertainty: not moving
+      else if (!hasSpd && (d - noise) / dt > 70) { if (++jumpN < 3) hold = true; else jumpN = 0; }                             // > 250 km/h with no measured speed
+      else jumpN = 0;
+    }
+    if (hold) { lat = prev.lat; lon = prev.lon; acc = Math.min(acc, prev.acc || acc); spd = 0; posTime = prev.posTime || prev.time; }
+    else if (!hasSpd) spd = gap < 120 ? Math.min(70, Math.max(0, d - noise) / dt) : 0;
+  }
+  // a flight needs several measured fast fixes in a row
+  if (hasSpd && speed * 3.6 >= R.FLY_HIGH_KMH && acc < 200) flyN++; else flyN = 0;
   var accel = prev && t > prev.time ? (spd - prev.speed) / (t - prev.time) : 0;
-  S.gps = { lat: lat, lon: lon, acc: acc, speed: spd, alt: alt, time: t, provider: provider };
+  S.gps = { lat: lat, lon: lon, acc: acc, speed: spd, alt: alt, time: t, provider: provider, posTime: posTime, goodAt: acc <= 30 ? t : (prev && prev.goodAt) || 0 };
   if (!gotFix) { gotFix = true; map.lat = lat; map.lon = lon; if (map.zoom < 13) map.zoom = 15; }
   syncMe(t);
   myDriving(spd * 3.6, accel, prev, t);
@@ -2163,6 +2192,7 @@ if (S.seeded && S.origin) { map.lat = S.origin.lat; map.lon = S.origin.lon; map.
 else { var fs = fallbackSpot(); map.lat = fs.lat; map.lon = fs.lon; }
 window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); });
 document.addEventListener('visibilitychange', function () { if (document.hidden) save(); else tick(); });
+if (S.seeded) S.circles.forEach(function (c) { var mm = me(c); if (mm && mm.history) despike(mm.history); });
 resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); initMap(); renderAll();
 requestAnimationFrame(loop);
 setTimeout(function () { upd.check(true); }, 4000);

@@ -300,7 +300,15 @@ public class MainActivity extends Activity {
         listening = false;
     }
 
+    private long lastGpsAt = 0;
+
     private void sendLocation(Location l) {
+        // GPS and Wi-Fi/cell positions arrive in turns; indoors the network one can sit hundreds of metres off.
+        // While GPS is answering, it wins.
+        boolean gps = LocationManager.GPS_PROVIDER.equals(l.getProvider());
+        long nowMs = android.os.SystemClock.elapsedRealtime();
+        if (gps) lastGpsAt = nowMs;
+        else if (lastGpsAt > 0 && nowMs - lastGpsAt < 20000) return;
         js("App.onGps&&App.onGps(" + l.getLatitude() + "," + l.getLongitude() + ","
                 + (l.hasAccuracy() ? l.getAccuracy() : -1) + ","
                 + (l.hasSpeed() ? l.getSpeed() : -1) + ","
