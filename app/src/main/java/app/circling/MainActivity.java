@@ -392,6 +392,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void nativeMapSync(String json) {
+            main.post(() -> { if (nmap != null) nmap.sync(json); });
+        }
+
+        @JavascriptInterface
         public void nativeMapType(String type) {
             main.post(() -> { if (nmap != null) nmap.setType(type); });
         }

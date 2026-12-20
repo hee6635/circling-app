@@ -515,6 +515,7 @@ function x2lon(x) { return x * 360 - 180; }
 function y2lat(y) { var n = Math.PI - 2 * Math.PI * y; return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))); }
 function ws(z) { return 512 * Math.pow(2, z); }
 function toScreen(lat, lon) {
+  if (knAt) return knAt;   // drawing a pin picture for the native map
   if (map.engine === 'kn') { var wn = ws(kn.zoom); return [kn.cx + (lon2x(lon) - lon2x(kn.lon)) * wn, kn.cy + (lat2y(lat) - lat2y(kn.lat)) * wn]; }
   if (map.engine === 'kakao' && kk.map) { var kp = kk.map.getProjection().containerPointFromCoords(new kakao.maps.LatLng(lat, lon)); return [kp.x, kp.y]; }
   if (map.gl) { var p = map.gl.project([lon, lat]); return [p.x, p.y]; }
@@ -851,11 +852,11 @@ function pinStatus(m) {
   var st = m.stops[m.stops.length - 1], from = st && st.end == null ? st.start : m.since;
   return { icon: 'pin', label: T('stayedFor'), value: dur(Math.max(60, t - from)) };
 }
-var iconImgs = {};
+var iconImgs = {}, iconGen = 0;
 function iconImg(name, color) {
   var k = name + color, im = iconImgs[k];
   if (!im) {
-    im = iconImgs[k] = new Image(); im.onload = function () { map.dirty = true; };
+    im = iconImgs[k] = new Image(); im.onload = function () { iconGen++; map.dirty = true; };
     im.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="' + color +
       '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>');
   }
@@ -882,7 +883,7 @@ function pinCenter(y, selected) { var r = selected ? PIN.rSel : PIN.r; return y 
 function drawAvatar(x, y, m, selected) {
   var r = selected ? PIN.rSel : PIN.r, cy = pinCenter(y, selected), R = r + 3.5;
   var dd = disp[m.id];
-  if (m.mode !== 'stay' && dd && dd.shd != null) {
+  if (!knNoBeam && m.mode !== 'stay' && dd && dd.shd != null) {
     var a0 = (dd.shd - 90) * Math.PI / 180, len = selected ? 92 : 80, gr = ctx.createRadialGradient(x, y, 4, x, y, len);
     gr.addColorStop(0, isDark ? 'rgba(59,181,143,.55)' : 'rgba(31,138,107,.45)'); gr.addColorStop(1, 'rgba(31,138,107,0)');
     ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, len, a0 - 0.42, a0 + 0.42); ctx.closePath(); ctx.fillStyle = gr; ctx.fill();
@@ -943,6 +944,7 @@ function dispPos(m) {
 }
 /** Following someone: once the camera has arrived, it rides along with their gliding pin every frame. */
 function followStep() {
+  if (map.engine === 'kn') { knFollow(); return; }
   if (!map.follow || !S.seeded) return;
   var fm = memberById(circle(), map.follow); if (!fm) return;
   var p = dispPos(fm);
@@ -955,12 +957,14 @@ function followStep() {
   map.lat = p[0]; map.lon = p[1]; map.cam = { lat: p[0], lon: p[1], zoom: map.zoom };
   if (map.engine === 'kakao' && kk.map) kk.map.setCenter(new kakao.maps.LatLng(p[0], p[1]));
   else if (map.gl) map.gl.jumpTo({ center: [p[1], p[0]] });
-}function drawMap() {
+}
+function drawMap() {
   if (!map.W) return;
   ctx.setTransform(map.dpr, 0, 0, map.dpr, 0, 0);
   ctx.clearRect(0, 0, map.W, map.H);
   if (!S.seeded) return;
   if (map.engine === 'kakao' && kk.map) { kakaoOverlays(); return; }   // Kakao draws its own people/places
+  if (map.engine === 'kn') { knSync(); return; }                        // so does the native map
   updateGround();
   var c = circle();
   c.places.forEach(function (p) { if (!(map.draft && map.draft.id === p.id)) drawPlace(p, false, c.members.some(function (m) { return m.atPlace === p.id; })); });
@@ -1090,7 +1094,7 @@ function knMove(lat, lon, zoom, ms) {
   var L = knLevel(zoom);
   kn.lat = lat; kn.lon = lon; kn.zoom = L + (kn.kz == null ? -1 : kn.kz);
   map.lat = lat; map.lon = lon; map.zoom = kn.zoom; map.cam = { lat: lat, lon: lon, zoom: map.zoom }; map.dirty = true;
-  if (ms > 0) { kn.busyUntil = Date.now() + ms + 150; canvas.classList.add('kn-hide'); }   // pins wait until the glide lands
+  if (ms > 0) kn.busyUntil = Date.now() + ms + 150;
   try { Android.nativeMapMove(lat, lon, L, ms | 0); } catch (e) { }
 }
 function knPadding(visH) {
@@ -1112,14 +1116,13 @@ function knFrame() {
       var r = el.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return;
       rs.push([Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]);
     });
-    if (!canvas.classList.contains('kn-hide')) hitAvatars.forEach(function (h) { rs.push([Math.round(h.x - 30), Math.round(h.y - 34), Math.round(h.x + 30), Math.round(h.y + 30)]); });
   }
   var sig = (full ? 'F' : '') + JSON.stringify(rs);
   if (sig === kn.hitSig) return;
   kn.hitSig = sig;
   try { Android.setHitAreas(JSON.stringify(rs), full); } catch (e) { }
 }
-App.onNativeReady = function () { kn.ready = true; knType(); };
+App.onNativeReady = function () { kn.ready = true; kp = { pins: {}, circles: '', trail: '' }; kn.track = ''; knType(); map.dirty = true; };
 App.onNativeError = function (msg) {
   console.warn('native map', msg); kn.err = Date.now(); kn.ready = false;
   if (map.engine === 'kn') switchEngine(wantKakao() ? 'kakao' : 'gl');
@@ -1127,7 +1130,7 @@ App.onNativeError = function (msg) {
 };
 App.onNativeMoveStart = function (user) {
   if (!user || map.engine !== 'kn') return;
-  kn.moving = true; map.follow = null; closeCircleMenu(); canvas.classList.add('kn-hide');
+  kn.moving = true; map.follow = null; closeCircleMenu();
 };
 App.onNativeMoveEnd = function (lat, lon, level, mpp, cx, cy, user) {
   if (map.engine !== 'kn') return;
@@ -1142,6 +1145,11 @@ App.onNativeMoveEnd = function (lat, lon, level, mpp, cx, cy, user) {
   map.dirty = true;
   if (Date.now() - kk.lastCheck > 1500) checkEngine();   // dragged out of Korea: hand over to MapLibre
 };
+App.onNativePin = function (id) {
+  if (map.engine !== 'kn' || id.charAt(0) !== 'm') return;
+  var m = circle().members.filter(function (x) { return 'm' + x.id === id; })[0];
+  if (m) { N.vibrate(8); selectMember(m.id); }
+};
 App.onNativeTap = function (x, y) { if (map.engine === 'kn') onMapTap(x, y); };
 App.onNativeLongPress = function (lat, lon) {
   if (map.engine !== 'kn' || ui.adding) return;
@@ -1149,6 +1157,97 @@ App.onNativeLongPress = function (lat, lon) {
 };
 // a tap on a pin lands on the page (its box is kept), not on the map
 $('app').addEventListener('click', function (e) { if (map.engine === 'kn' && (e.target.id === 'app' || e.target.id === 'map')) onMapTap(e.clientX, e.clientY); });
+
+// --- people, places and the route inside the native map: the page draws each picture, the map moves it
+var knAt = null, knNoBeam = false, kp = { pins: {}, circles: '', trail: '' };
+var knCv = document.createElement('canvas'), knCx = knCv.getContext('2d');
+function knOps(ops) { if (ops.length) try { Android.nativeMapSync(JSON.stringify(ops)); } catch (e) { } }
+/** Draws with the usual canvas code into a spare canvas, trims the empty edges, returns PNG + anchor (0..1). */
+function knRender(W, H, ax, ay, draw) {
+  var d = Math.min(3, window.devicePixelRatio || 1), saved = ctx;
+  knCv.width = Math.ceil(W * d); knCv.height = Math.ceil(H * d);
+  knCx.setTransform(d, 0, 0, d, 0, 0); knCx.clearRect(0, 0, W, H);
+  ctx = knCx; knAt = [ax, ay]; knNoBeam = true;
+  try { draw(ax, ay); } finally { ctx = saved; knAt = null; knNoBeam = false; }
+  var w = knCv.width, h = knCv.height, px = knCx.getImageData(0, 0, w, h).data, x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (var y = 0; y < h; y++) for (var x = 0; x < w; x++) if (px[(y * w + x) * 4 + 3] > 6) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null;
+  x0 = Math.max(0, x0 - 2); y0 = Math.max(0, y0 - 2); x1 = Math.min(w - 1, x1 + 2); y1 = Math.min(h - 1, y1 + 2);
+  var cw = x1 - x0 + 1, ch = y1 - y0 + 1, out = document.createElement('canvas');
+  out.width = cw; out.height = ch; out.getContext('2d').drawImage(knCv, x0, y0, cw, ch, 0, 0, cw, ch);
+  return { png: out.toDataURL('image/png'), ax: (ax * d - x0) / cw, ay: (ay * d - y0) / ch };
+}
+function knSync() {
+  if (!kn.ready || !S.seeded) return;
+  var c = circle(), ops = [], seen = {};
+  function pinImg(id, key, W, H, ax, ay, lat, lon, rank, layer, draw) {
+    var p = kp.pins[id] || (kp.pins[id] = {}); seen[id] = 1;
+    if (p.key === key) return p;
+    var r = knRender(W, H, ax, ay, draw);
+    if (!r) return p;
+    p.key = key;
+    ops.push({ op: 'img', id: id, png: r.png, ax: +r.ax.toFixed(4), ay: +r.ay.toFixed(4), rank: rank, layer: layer, lat: lat, lon: lon });
+    return p;
+  }
+  function pinPos(p, id, lat, lon, ms) {
+    if (p.lat === lat && p.lon === lon) return;
+    ops.push({ op: 'pos', id: id, lat: lat, lon: lon, ms: p.lat == null ? 0 : ms });
+    p.lat = lat; p.lon = lon;
+  }
+  // places: radius circles + markers
+  var circ = [];
+  c.places.forEach(function (pl) {
+    if (map.draft && map.draft.id === pl.id) return;
+    circ.push({ lat: pl.lat, lon: pl.lon, r: Math.max(pl.radius, R.MIN_MATCH_RADIUS) });
+    var occ = c.members.some(function (m) { return m.atPlace === pl.id; });
+    if (occ) return;
+    var id = 'p' + pl.id, key = [pl.name, pl.kind, map.zoom > 11.5, isDark].join('|');
+    pinPos(pinImg(id, key, 240, 64, 120, 20, pl.lat, pl.lon, 1, 'places', function () { drawPlace(pl, false, false); }), id, pl.lat, pl.lon, 0);
+  });
+  if (map.draft) {
+    circ.push({ lat: map.draft.lat, lon: map.draft.lon, r: map.draft.radius, draft: true });
+    var dr = map.draft, dk = ['draft', dr.name, dr.kind, isDark].join('|');
+    pinPos(pinImg('draft', dk, 240, 64, 120, 20, dr.lat, dr.lon, 2, 'places', function () { drawPlace({ lat: dr.lat, lon: dr.lon, radius: dr.radius, name: dr.name || T('newPlace'), kind: dr.kind }, true); }), 'draft', dr.lat, dr.lon, 0);
+  }
+  var cs = JSON.stringify(circ);
+  if (cs !== kp.circles) { kp.circles = cs; ops.push({ op: 'circles', list: circ }); }
+  // people
+  c.members.forEach(function (m) {
+    var id = 'm' + m.id, sel = m.id === ui.selected, sp = spread(c, m), st = pinStatus(m), ph = photoOf(m);
+    dispPos(m); var d = disp[m.id];   // glide state: target, duration, heading
+    var key = [sel, sp, st ? st.icon + st.label + st.value : '', iconGen, ph ? ph.length + ph.slice(-24) + !!photoImg(m) : initial(m), m.color, m.sharing, isDark].join('|');
+    var W = 330 + Math.abs(sp) * 2;
+    var p = pinImg(id, key, W, 178, W / 2, 160, d.toLat, d.toLon, sel ? 1000 : 500 + (m.isMe ? 1 : 0), 'people', function (x, y) { drawAvatar(x + sp, y, m, sel); });
+    var far = p.lat != null && dist(p.lat, p.lon, d.toLat, d.toLon) > 2000;
+    pinPos(p, id, d.toLat, d.toLon, far || reduced ? 0 : Math.round(d.dur));
+    var acc = m.isMe && S.gps && S.gps.acc > 15 ? Math.round(S.gps.acc) : 0;
+    if (Math.abs((p.acc || 0) - acc) > 3 || (!!p.acc !== !!acc)) { p.acc = acc; ops.push({ op: 'acc', id: id, r: acc }); }
+    var showHd = m.mode !== 'stay' && d.hd != null;
+    if (showHd !== !!p.hdOn || (showHd && Math.abs((p.hd || 0) - d.hd) > 2)) { p.hdOn = showHd; p.hd = d.hd; ops.push({ op: 'hd', id: id, show: showHd, deg: +(d.hd || 0).toFixed(1) }); }
+  });
+  // the selected person's route
+  var sel = ui.selected && memberById(c, ui.selected), ts = '';
+  if (sel && map.trail && sel.history && sel.history.length > 1) ts = sel.id + ':' + sel.history.length + ':' + sel.shownLat + ',' + sel.shownLon;
+  if (ts !== kp.trail) {
+    kp.trail = ts;
+    ops.push({ op: 'trail', color: sel ? sel.color : '', pts: ts ? sel.history.map(function (h) { return [h[1], h[2]]; }).concat([[sel.shownLat, sel.shownLon]]) : [] });
+  }
+  // "this spot" (long press)
+  if (map.spot) {
+    var sp0 = map.spot;
+    pinPos(pinImg('spot', 'spot', 60, 60, 30, 52, sp0.lat, sp0.lon, 2000, 'people', function () { drawSpot(); }), 'spot', sp0.lat, sp0.lon, 0);
+  }
+  Object.keys(kp.pins).forEach(function (id) { if (!seen[id]) { ops.push({ op: 'del', id: id }); delete kp.pins[id]; } });
+  knOps(ops);
+}
+/** Following someone: the native map's camera rides along with their pin (after any fly-in has landed). */
+function knFollow() {
+  var want = map.follow ? 'm' + map.follow : '';
+  if (kn.track && kn.track !== want) { knOps([{ op: 'track', id: '' }]); kn.track = ''; }
+  if (!want || kn.track === want || !kn.ready || !kp.pins[want]) return;
+  if (kn.moving || Date.now() < kn.busyUntil || !map.cam || Math.abs(map.cam.lat - map.lat) > 1e-7 || Math.abs(map.cam.lon - map.lon) > 1e-7) return;
+  knOps([{ op: 'track', id: want }]); kn.track = want;
+}
 
 function wantKakao() { return kk.ready && online && !map.forceGl && inKorea(map.lat, map.lon); }
 function checkEngine() {

@@ -39,6 +39,7 @@ class NativeMap {
     private final Js js;
     final MapView view;
     private KakaoMap km;
+    private NativeOverlays ov;
     private boolean started, resumed = true;
     private double startLat = 37.5665, startLon = 126.978;
     private int startLevel = 15;
@@ -60,7 +61,7 @@ class NativeMap {
             view.start(new MapLifeCycleCallback() {
                 @Override public void onMapResumed() { }
                 @Override public void onMapPaused() { }
-                @Override public void onMapDestroy() { km = null; }
+                @Override public void onMapDestroy() { km = null; ov = null; }
                 @Override public void onMapError(Exception e) {
                     // wrong key, key hash not registered, no network ... the page falls back to its own maps
                     js.run("App.onNativeError&&App.onNativeError(" + org.json.JSONObject.quote(String.valueOf(e.getMessage())) + ")");
@@ -77,10 +78,16 @@ class NativeMap {
 
     void hide() { view.setVisibility(View.GONE); }
 
+    /** Pins, circles, route and camera tracking (see NativeOverlays). */
+    void sync(String json) { if (ov != null) ov.apply(json); }
+
     private void ready() {
         setType(type);
-        km.setOnCameraMoveStartListener((m, g) ->
-                js.run("App.onNativeMoveStart&&App.onNativeMoveStart(" + (g != GestureType.Unknown) + ")"));
+        try { ov = new NativeOverlays(km, act.getResources().getDisplayMetrics().density, js); } catch (Exception e) { ov = null; }
+        km.setOnCameraMoveStartListener((m, g) -> {
+            if (g != GestureType.Unknown && ov != null) ov.userMoved();
+            js.run("App.onNativeMoveStart&&App.onNativeMoveStart(" + (g != GestureType.Unknown) + ")");
+        });
         km.setOnCameraMoveEndListener((m, cam, g) -> report(cam, g != GestureType.Unknown));
         km.setOnTerrainClickListener((m, ll, pt) -> tapped("App.onNativeTap", pt));
         km.setOnPoiClickListener((m, ll, id, name) -> {
