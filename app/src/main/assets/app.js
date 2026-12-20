@@ -194,7 +194,7 @@ var KEY = 'circling.v1';
 var S = null;
 function defaults() {
   return {
-    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '',
+    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '', kakaoKey: '',
     sharing: true, driveDetect: true, notif: { arrive: true, leave: true, battery: true, chat: true, speed: false, brake: false }, speedLimit: null,
     origin: null, originFallback: true, seeded: false, gps: null, phoneBattery: -1, phoneCharging: false, myTrip: null, addr: {}, lastTick: now(), lastPrune: 0
   };
@@ -332,6 +332,7 @@ App.onPause = function () { save(); };
 App.onNetwork = function (on) {
   var was = online; online = !!on;
   if (online && !was) resetTiles();
+  checkEngine();
   updateChips();
 };
 App.onSystem = function (dark, country) {
@@ -415,6 +416,7 @@ function tick() {
   if (S.myTrip && S.gps && t - S.gps.time > 300) endMyTrip(t);
   if (t - S.lastPrune > 60) { S.lastPrune = t; prune(t); }
   map.dirty = true;
+  if (Date.now() - kk.lastCheck > 3000) checkEngine();
   refreshUi();
 }
 
@@ -429,10 +431,12 @@ function x2lon(x) { return x * 360 - 180; }
 function y2lat(y) { var n = Math.PI - 2 * Math.PI * y; return 180 / Math.PI * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))); }
 function ws(z) { return 512 * Math.pow(2, z); }
 function toScreen(lat, lon) {
+  if (map.engine === 'kakao' && kk.map) { var kp = kk.map.getProjection().containerPointFromCoords(new kakao.maps.LatLng(lat, lon)); return [kp.x, kp.y]; }
   if (map.gl) { var p = map.gl.project([lon, lat]); return [p.x, p.y]; }
   var w = ws(map.zoom); return [map.W / 2 + (lon2x(lon) - lon2x(map.lon)) * w, map.H / 2 + (lat2y(lat) - lat2y(map.lat)) * w];
 }
 function toLatLon(sx, sy) {
+  if (map.engine === 'kakao' && kk.map) { var kc = kk.map.getProjection().coordsFromContainerPoint(new kakao.maps.Point(sx, sy)); return { lat: kc.getLat(), lon: kc.getLng() }; }
   if (map.gl) { var ll = map.gl.unproject([sx, sy]); return { lat: ll.lat, lon: ll.lng }; }
   var w = ws(map.zoom); return { lon: x2lon(lon2x(map.lon) + (sx - map.W / 2) / w), lat: y2lat(lat2y(map.lat) + (sy - map.H / 2) / w) };
 }
@@ -681,10 +685,11 @@ function set3d(on) {
   update3dButtons();
 }
 function update3dButtons() {
-  var b = $('fab-3d'); if (b) { b.textContent = map.is3d ? '2D' : '3D'; b.setAttribute('aria-label', map.is3d ? '2D' : '3D'); }
+  var k = map.engine === 'kakao';
+  var b = $('fab-3d'); if (b) { b.textContent = map.is3d ? '2D' : '3D'; b.setAttribute('aria-label', map.is3d ? '2D' : '3D'); b.classList.toggle('hidden', k); }
   var cp = $('fab-compass'); if (!cp) return;
   var bearing = map.gl ? map.gl.getBearing() : 0;
-  cp.classList.toggle('hidden', !map.is3d && Math.abs(bearing) < 0.5);
+  cp.classList.toggle('hidden', k || (!map.is3d && Math.abs(bearing) < 0.5));
   var n = cp.firstChild; if (n) n.style.transform = 'rotate(' + (-bearing) + 'deg)';
 }
 
@@ -713,9 +718,11 @@ function initMap() {
 }
 /** Code moved the camera (set map.lat/lon/zoom): glide the map there. */
 function syncCamera() {
-  if (!map.gl || !map.cam) return;
+  if (!map.cam) return;
   var c = map.cam;
   if (Math.abs(c.lat - map.lat) < 1e-7 && Math.abs(c.lon - map.lon) < 1e-7 && Math.abs(c.zoom - map.zoom) < 1e-4) return;
+  if (map.engine === 'kakao' && kk.map) { kakaoSync(); return; }
+  if (!map.gl) return;
   var to = { center: [map.lon, map.lat], zoom: map.zoom };
   map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
   if (reduced) map.gl.jumpTo(to); else map.gl.easeTo(Object.assign(to, { duration: 650, easing: function (t) { return 1 - Math.pow(1 - t, 3); } }));
@@ -783,6 +790,7 @@ function drawMap() {
   ctx.setTransform(map.dpr, 0, 0, map.dpr, 0, 0);
   ctx.clearRect(0, 0, map.W, map.H);
   if (!S.seeded) return;
+  if (map.engine === 'kakao' && kk.map) { kakaoOverlays(); return; }   // Kakao draws its own people/places
   updateGround();
   var c = circle();
   c.places.forEach(function (p) { if (!(map.draft && map.draft.id === p.id)) drawPlace(p, false, c.members.some(function (m) { return m.atPlace === p.id; })); });
@@ -827,12 +835,157 @@ function onMapTap(x, y) {
   for (var i = 0; i < c.places.length; i++) { var s = toScreen(c.places[i].lat, c.places[i].lon); if (Math.hypot(s[0] - x, s[1] - y) < 20) { openPlaceForm(c.places[i]); return; } }
 }
 function openLayers() {
-  var cur = styleName();
+  var cur = map.engine === 'kakao' ? (S.mapStyle === 'satellite' ? 'satellite' : 'liberty') : styleName();
   var opts = [['liberty', 'styleLiberty', 'linear-gradient(135deg,#F4F4F1 0 40%,#FFFFFF 40% 50%,#D7ECC9 50% 75%,#C2E0F5 75%)'], ['positron', 'stylePositron', 'linear-gradient(135deg,#F4F6F4 0 45%,#FFFFFF 45% 55%,#E1E8E4 55%)'],
     ['satellite', 'styleSatellite', 'linear-gradient(135deg,#3E5B3A 0 35%,#6B7F55 35% 55%,#2F4A5C 55% 75%,#8A8F7A 75%)']];
+  if (map.engine === 'kakao') opts = [opts[0], opts[2]];   // Kakao: road map or Skyview hybrid
   openModal('<h2>' + esc(T('mapStyle')) + '</h2><div class="style-grid">' + opts.map(function (o) {
     return '<button class="style-opt ' + (o[0] === cur ? 'on' : '') + '" data-act="set-style" data-val="' + o[0] + '"><span class="sw" style="background:' + o[2] + '"></span><span>' + esc(T(o[1])) + '</span></button>';
   }).join('') + '</div><button class="btn wide text" data-act="close-modal">' + esc(T('close')) + '</button>');
+}
+
+// ------------------------------------------------------------------ Kakao Map (in Korea, when online)
+// Inside Korea the map is Kakao's (every building, Korean detail, Skyview). Abroad, offline, or without
+// a key it is MapLibre. map.lat/lon/zoom stay the one camera (in MapLibre zoom units) for both.
+var KOREA = { s: 33.0, n: 38.9, w: 124.5, e: 131.9 };
+var kk = { map: null, loading: false, ready: false, failedAt: 0, avatars: {}, places: [], circles: [], trail: null, placeSig: '', circleSig: '', trailSig: '', lastCheck: 0 };
+map.engine = 'gl';
+map.forceGl = false;   // set by screens that must use MapLibre (e.g. a future flight view)
+function kakaoKey() { return (S.kakaoKey || (window.CIRCLING_CONFIG && CIRCLING_CONFIG.KAKAO_JS_KEY) || '').trim(); }
+function inKorea(lat, lon) { return lat >= KOREA.s && lat <= KOREA.n && lon >= KOREA.w && lon <= KOREA.e; }
+/** Kakao level (1 = closest … 14) ↔ MapLibre zoom: both described by meters per screen pixel. */
+function levelFromZoom(z, lat) { var mpp = 78271.51696 * Math.cos(rad(lat)) / Math.pow(2, z); return clamp(Math.round(3 + Math.log2(mpp)), 1, 14); }
+function zoomFromLevel(l, lat) { return Math.log2(78271.51696 * Math.cos(rad(lat)) / Math.pow(2, l - 3)); }
+function loadKakao() {
+  var key = kakaoKey();
+  if (!key || kk.loading || kk.ready || !online || Date.now() - kk.failedAt < 60000) return;
+  kk.loading = true;
+  var sc = document.createElement('script');
+  sc.src = 'https://dapi.kakao.com/v2/maps/sdk.js?appkey=' + encodeURIComponent(key) + '&autoload=false';
+  sc.onload = function () {
+    try { kakao.maps.load(initKakao); } catch (e) { kk.loading = false; kk.failedAt = Date.now(); }
+  };
+  sc.onerror = function () { kk.loading = false; kk.failedAt = Date.now(); sc.remove(); };
+  document.head.appendChild(sc);
+}
+function initKakao() {
+  var el = $('kmap');
+  kk.map = new kakao.maps.Map(el, { center: new kakao.maps.LatLng(map.lat, map.lon), level: levelFromZoom(map.zoom, map.lat) });
+  kk.map.setMapTypeId(S.mapStyle === 'satellite' ? kakao.maps.MapTypeId.HYBRID : kakao.maps.MapTypeId.ROADMAP);
+  function read() {
+    if (map.engine !== 'kakao') return;
+    var c = kk.map.getCenter(); map.lat = c.getLat(); map.lon = c.getLng(); map.zoom = zoomFromLevel(kk.map.getLevel(), map.lat);
+    map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom }; map.dirty = true;
+  }
+  kakao.maps.event.addListener(kk.map, 'center_changed', read);
+  kakao.maps.event.addListener(kk.map, 'zoom_changed', read);
+  kakao.maps.event.addListener(kk.map, 'dragstart', function () { map.follow = null; closeCircleMenu(); });
+  kakao.maps.event.addListener(kk.map, 'click', function () { closeCircleMenu(); });
+  kakao.maps.event.addListener(kk.map, 'idle', checkEngine);
+  kk.ready = true; kk.loading = false;
+  layoutKakao(); checkEngine();
+}
+function wantKakao() { return kk.ready && online && !map.forceGl && inKorea(map.lat, map.lon); }
+function checkEngine() {
+  kk.lastCheck = Date.now();
+  if (!kk.ready) loadKakao();
+  var want = wantKakao() ? 'kakao' : 'gl';
+  if (want !== map.engine) switchEngine(want);
+}
+function switchEngine(to) {
+  map.engine = to;
+  var k = to === 'kakao';
+  $('kmap').classList.toggle('off', !k); $('gl').classList.toggle('off', k);
+  if (k) {
+    kk.map.relayout();
+    kk.map.setLevel(levelFromZoom(map.zoom, map.lat));
+    kk.map.setCenter(new kakao.maps.LatLng(map.lat, map.lon));
+    applyKakaoType();
+    kk.placeSig = kk.circleSig = kk.trailSig = '';
+  } else if (map.gl) {
+    map.gl.resize(); map.gl.jumpTo({ center: [map.lon, map.lat], zoom: map.zoom });
+  }
+  map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
+  update3dButtons(); map.dirty = true;
+}
+function applyKakaoType() { if (kk.map) kk.map.setMapTypeId(S.mapStyle === 'satellite' ? kakao.maps.MapTypeId.HYBRID : kakao.maps.MapTypeId.ROADMAP); }
+/** Kakao's copyright must stay visible, so its map ends where the sheet begins (re-laid out when the sheet settles). */
+function layoutKakao() {
+  var el = $('kmap'); if (!el) return;
+  el.style.height = Math.max(200, window.innerHeight - NAV_H - sheet.h + 18) + 'px';
+  if (kk.map) kk.map.relayout();
+}
+function kakaoSync() {
+  var to = new kakao.maps.LatLng(map.lat, map.lon), lv = levelFromZoom(map.zoom, map.lat);
+  if (lv !== kk.map.getLevel()) kk.map.setLevel(lv, { anchor: to, animate: !reduced });
+  if (reduced) kk.map.setCenter(to); else kk.map.panTo(to);
+  map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
+}
+
+// people, places, circles and the trail as Kakao objects (they move with the map natively)
+function avatarHtml(m, selected, dx) {
+  var kmh = m.isMe ? myKmh() : m.speed * 3.6, spd = units() === 'mi' ? Math.round(kmh / 1.609) : Math.round(kmh);
+  return '<div class="k-av' + (selected ? ' sel' : '') + '" style="--c:' + m.color + ';transform:translateX(' + dx + 'px)">' +
+    '<div class="face">' + esc(initial(m)) + '</div><div class="nm">' + esc(dispName(m)) + '</div>' +
+    (m.mode === 'drive' ? '<div class="spd">' + spd + '</div>' : '') + (!m.sharing ? '<div class="paused">Ⅱ</div>' : '') + '</div>';
+}
+function kakaoOverlays() {
+  var c = circle(), seen = {};
+  // people
+  c.members.forEach(function (m) {
+    var sel = m.id === ui.selected, html = avatarHtml(m, sel, spread(c, m)), o = kk.avatars[m.id];
+    seen[m.id] = 1;
+    if (!o || o.html !== html) {
+      if (o) o.ov.setMap(null);
+      var el = document.createElement('div'); el.innerHTML = html; var node = el.firstChild;
+      node.addEventListener('click', function (e) { e.stopPropagation(); selectMember(m.id); });
+      o = kk.avatars[m.id] = { html: html, ov: new kakao.maps.CustomOverlay({ content: node, xAnchor: 0.5, yAnchor: 0.5, zIndex: sel ? 30 : 20, clickable: true }), at: null };
+      o.ov.setMap(kk.map);
+    }
+    if (!o.at || o.at[0] !== m.shownLat || o.at[1] !== m.shownLon) { o.at = [m.shownLat, m.shownLon]; o.ov.setPosition(new kakao.maps.LatLng(m.shownLat, m.shownLon)); }
+  });
+  Object.keys(kk.avatars).forEach(function (id) { if (!seen[id]) { kk.avatars[id].ov.setMap(null); delete kk.avatars[id]; } });
+  // place markers
+  var occ = function (p) { return c.members.some(function (m) { return m.atPlace === p.id; }); };
+  var list = c.places.filter(function (p) { return !(map.draft && map.draft.id === p.id); }).map(function (p) { return { id: p.id, lat: p.lat, lon: p.lon, name: p.name, kind: p.kind, hide: occ(p) }; });
+  if (map.draft) list.push({ id: 'draft', lat: map.draft.lat, lon: map.draft.lon, name: map.draft.name || T('newPlace'), kind: map.draft.kind, hide: false });
+  var ps = JSON.stringify(list);
+  if (ps !== kk.placeSig) {
+    kk.placeSig = ps; kk.places.forEach(function (o) { o.setMap(null); }); kk.places = [];
+    list.forEach(function (p) {
+      if (p.hide) return;
+      var el = document.createElement('div'); el.className = 'k-place' + (p.id === 'draft' ? ' draft' : '');
+      el.innerHTML = '<div class="ic">' + kindOf(p.kind)[2] + '</div><div class="nm">' + esc(p.name) + '</div>';
+      if (p.id !== 'draft') el.addEventListener('click', function (e) { e.stopPropagation(); var pl = placeById(circle(), p.id); if (pl) openPlaceForm(pl); });
+      var ov = new kakao.maps.CustomOverlay({ content: el, position: new kakao.maps.LatLng(p.lat, p.lon), xAnchor: 0.5, yAnchor: 0.22, zIndex: 10, clickable: true });
+      ov.setMap(kk.map); kk.places.push(ov);
+    });
+  }
+  // place radius + my GPS accuracy (sage green: places 10 %/70 %, GPS 8 %/25 %)
+  var g = S.gps, mine = me(c), acc = isDark ? '#3BB58F' : '#1F8A6B';
+  var rings = list.map(function (p) { var pl = p.id === 'draft' ? map.draft : placeById(c, p.id); return [p.lat, p.lon, Math.max(pl.radius, R.MIN_MATCH_RADIUS), p.id === 'draft' ? 'draft' : 'place']; });
+  if (mine && g && g.acc > 15) rings.push([mine.lat, mine.lon, g.acc, 'gps']);
+  var cs = JSON.stringify(rings);
+  if (cs !== kk.circleSig) {
+    kk.circleSig = cs; kk.circles.forEach(function (o) { o.setMap(null); }); kk.circles = [];
+    rings.forEach(function (r) {
+      var gps = r[3] === 'gps', draft = r[3] === 'draft';
+      var ci = new kakao.maps.Circle({ center: new kakao.maps.LatLng(r[0], r[1]), radius: r[2], strokeWeight: draft ? 2.5 : gps ? 1 : 1.5, strokeColor: acc,
+        strokeOpacity: gps ? 0.25 : 0.7, strokeStyle: 'solid', fillColor: acc, fillOpacity: gps ? 0.08 : draft ? 0.2 : 0.1, zIndex: 1 });
+      ci.setMap(kk.map); kk.circles.push(ci);
+    });
+  }
+  // trail of the selected person
+  var sel = ui.selected && memberById(c, ui.selected);
+  var ts = sel && map.trail ? sel.id + ':' + sel.history.length + ':' + sel.shownLat + ',' + sel.shownLon : '';
+  if (ts !== kk.trailSig) {
+    kk.trailSig = ts; if (kk.trail) { kk.trail.setMap(null); kk.trail = null; }
+    if (ts && sel.history.length > 1) {
+      var path = sel.history.map(function (h) { return new kakao.maps.LatLng(h[1], h[2]); }).concat([new kakao.maps.LatLng(sel.shownLat, sel.shownLon)]);
+      kk.trail = new kakao.maps.Polyline({ path: path, strokeWeight: 4, strokeColor: sel.color, strokeOpacity: 0.75, strokeStyle: 'solid', zIndex: 5 });
+      kk.trail.setMap(kk.map);
+    }
+  }
 }
 
 // ------------------------------------------------------------------ bottom sheet: follows the finger, settles with a spring
@@ -844,13 +997,13 @@ function setSheetH(h) { sheet.h = h; sheetEl.style.height = h + 'px'; document.d
 function animateSheetTo(idx, v0) {
   ui.sheet = idx; var target = sheetStops()[idx];
   cancelAnimationFrame(sheet.raf); sheet.raf = 0;
-  if (reduced || !sheet.h) { setSheetH(target); return; }
+  if (reduced || !sheet.h) { setSheetH(target); layoutKakao(); return; }
   sheet.v = v0 || 0;
   var last = performance.now(), k = 420, c = 2 * Math.sqrt(k) * 0.88;
   function step(tm) {
     var dt = Math.min(0.032, (tm - last) / 1000); last = tm;
     var a = -k * (sheet.h - target) - c * sheet.v; sheet.v += a * dt; setSheetH(sheet.h + sheet.v * dt);
-    if (Math.abs(sheet.v) < 6 && Math.abs(sheet.h - target) < 0.6) { setSheetH(target); sheet.raf = 0; return; }
+    if (Math.abs(sheet.v) < 6 && Math.abs(sheet.h - target) < 0.6) { setSheetH(target); sheet.raf = 0; layoutKakao(); return; }
     sheet.raf = requestAnimationFrame(step);
   }
   sheet.raf = requestAnimationFrame(step);
@@ -1105,6 +1258,8 @@ function pageBody(p) {
           '<div class="muted">' + esc(T('savedMapHint')) + '</div><button class="btn wide" data-act="clear-tiles">' + esc(T('clearSavedMap')) + '</button>';
       } else h += '<div class="muted">' + esc(T('savedMapHint')) + '<br>' + esc(T('savedMapApp')) + '</div>';
       h += '</div><div class="section-title">' + esc(T('mapStyle')) + '</div>' + optList('mapStyle', [['liberty', T('styleLiberty')], ['positron', T('stylePositron')], ['satellite', T('styleSatellite')], ['custom', T('styleCustom')]], styleName());
+      h += '<div class="section-title">' + esc(T('kakaoKey')) + '</div><div class="card"><div class="field" style="margin-top:0"><input type="text" id="kk-key" value="' + esc(S.kakaoKey || '') + '" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="' + esc(kakaoKey() ? T('kakaoBuiltIn') : 'JavaScript key') + '"></div>' +
+        '<div class="muted">' + esc(T('kakaoHint')) + '</div><div class="btn-row" style="margin-top:10px"><button class="btn primary" data-act="kk-save">' + esc(T('save')) + '</button></div></div>';
       h += '<div class="section-title">' + esc(T('maptilerKey')) + '</div><div class="card"><div class="field" style="margin-top:0"><input type="text" id="mt-key" value="' + esc(S.maptilerKey || '') + '" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="API key"></div>' +
         '<div class="muted">' + esc(T('maptilerHint')) + '</div><div class="btn-row" style="margin-top:10px"><button class="btn primary" data-act="mt-save">' + esc(T('save')) + '</button></div></div>';
       if (S.mapStyle !== 'custom') break;
@@ -1307,9 +1462,10 @@ document.addEventListener('click', function (e) {
     case 'tile-reset': S.tileUrl = DEFAULT_TILE; S.mapStyle = 'bright'; resetTiles(); save(); renderPage(); map.dirty = true; break;
     case 'set-style': {
       var sv = a.getAttribute('data-val'); closeModal();
-      if (sv === 'satellite' && !S.maptilerKey) { toast(T('needKey')); goTab('settings'); openPage('map'); break; }
-      S.mapStyle = sv; save(); resetTiles(); break;
+      if (sv === 'satellite' && !S.maptilerKey && map.engine !== 'kakao') { toast(T('needKey')); goTab('settings'); openPage('map'); break; }
+      S.mapStyle = sv; save(); resetTiles(); applyKakaoType(); break;
     }
+    case 'kk-save': { S.kakaoKey = ($('kk-key').value || '').trim(); save(); kk.failedAt = 0; toast(T('saved')); if (!kk.ready) checkEngine(); else toast(T('kakaoRestart')); renderPage(); break; }
     case 'mt-save': { S.maptilerKey = (mt-key.value || '').trim(); if (S.maptilerKey) S.mapStyle = 'satellite'; save(); resetTiles(); toast(T('saved')); renderPage(); break; }
     case 'set-opt': {
       var key = a.getAttribute('data-key'), val = a.getAttribute('data-val');
@@ -1399,7 +1555,7 @@ try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change
 if (!hasNative) { online = navigator.onLine !== false; window.addEventListener('online', function () { App.onNetwork(true); }); window.addEventListener('offline', function () { App.onNetwork(false); }); }
 if (S.seeded && S.origin) { map.lat = S.origin.lat; map.lon = S.origin.lon; map.zoom = 13.5; }
 else { var fs = fallbackSpot(); map.lat = fs.lat; map.lon = fs.lon; }
-window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()[ui.sheet]); });
+window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()[ui.sheet]); layoutKakao(); });
 document.addEventListener('visibilitychange', function () { if (document.hidden) save(); else tick(); });
 resize(); setSheetH(sheetStops()[ui.sheet]); initMap(); renderAll();
 requestAnimationFrame(loop);

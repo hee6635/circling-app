@@ -51,6 +51,24 @@ input, select, textarea { font: inherit; letter-spacing: inherit; color: inherit
 #app { position: fixed; inset: 0; }
 #gl { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - var(--nav-h)); background: #F2F5F2; }
 :root.dark #gl { background: #141a18; }
+#kmap { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - var(--nav-h)); }
+#gl.off, #kmap.off { visibility: hidden; pointer-events: none; }
+.k-av { position: relative; width: 44px; height: 44px; border-radius: 50%; background: #fff; cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0,0,0,.22), 0 0 0 9px rgba(31,138,107,.2), 0 0 0 17px rgba(31,138,107,.1); }
+.k-av.sel { width: 50px; height: 50px; box-shadow: 0 2px 8px rgba(0,0,0,.22), 0 0 0 9px rgba(31,138,107,.3), 0 0 0 17px rgba(31,138,107,.16); }
+.k-av .face { position: absolute; inset: 3.5px; border-radius: 50%; background: var(--c); color: #fff; display: flex; align-items: center; justify-content: center;
+  font: 700 17px Pretendard, sans-serif; }
+.k-av.sel .face { font-size: 19px; }
+.k-av .nm { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: #fff; color: #17212B;
+  font: 700 11.5px/19px Pretendard, sans-serif; padding: 0 7px; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
+.k-av .spd, .k-av .paused { position: absolute; top: -6px; width: 20px; height: 20px; border-radius: 50%; color: #fff; font: 700 9px/20px sans-serif; text-align: center; }
+.k-av .spd { right: -8px; background: #17212B; }
+.k-av .paused { left: -8px; background: #6B7680; }
+.k-place { display: flex; flex-direction: column; align-items: center; cursor: pointer; }
+.k-place .ic { width: 26px; height: 26px; border-radius: 50%; background: #1F8A6B; color: #fff; border: 2.5px solid #fff; box-shadow: 0 1px 6px rgba(0,0,0,.18);
+  display: flex; align-items: center; justify-content: center; font: 700 11px sans-serif; box-sizing: border-box; }
+.k-place.draft .ic { width: 30px; height: 30px; }
+.k-place .nm { margin-top: 4px; font: 700 12.5px Pretendard, sans-serif; color: #17212B; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; white-space: nowrap; }
 #map { position: absolute; left: 0; top: 0; width: 100%; height: calc(100% - var(--nav-h)); pointer-events: none; z-index: 2; }
 .maplibregl-canvas:focus { outline: none; }
 .fab-text { font-weight: 800; font-size: 15px; letter-spacing: -0.02em; }
