@@ -68,7 +68,26 @@ input, select, textarea { font: inherit; letter-spacing: inherit; color: inherit
 .k-av .st svg { width: 16px; height: 16px; color: #1F8A6B; flex: none; }
 .k-av .st div { display: flex; flex-direction: column; line-height: 1.2; }
 .k-av .st small { font: 500 11px Pretendard, sans-serif; color: #6B7680; }
-.k-av .st b { font: 700 12.5px Pretendard, sans-serif; }.crop { position: relative; width: min(280px, 78vw); aspect-ratio: 1; margin: 0 auto 10px; border-radius: 18px; overflow: hidden; touch-action: none; }
+.k-av .st b { font: 700 12.5px Pretendard, sans-serif; }#gl, #kmap { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.k-spot { width: 26px; height: 34px; background: no-repeat center/contain url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 34'><path d='M13 33C13 33 1 21 1 13a12 12 0 0 1 24 0c0 8-12 20-12 20z' fill='%23E5484D' stroke='white' stroke-width='2'/><circle cx='13' cy='13' r='4.5' fill='white'/></svg>");
+  filter: drop-shadow(0 2px 4px rgba(0,0,0,.3)); }
+.spot-head h2 { margin: 2px 0 14px; font-size: 18px; line-height: 1.35; }
+.spot-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 6px; }
+.spot-btn { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 14px 4px; border-radius: 16px; background: var(--accent-soft);
+  color: var(--accent); font: 700 13px Pretendard, sans-serif; border: 0; }
+.spot-btn svg { width: 24px; height: 24px; }
+.spot-list { display: flex; flex-direction: column; margin-bottom: 4px; }
+.spot-row { display: flex; align-items: center; gap: 10px; padding: 11px 2px; border: 0; border-bottom: 1px solid var(--line); background: none; text-align: left; color: var(--ink); }
+.spot-row .name { font-weight: 700; font-size: 15px; }
+.spot-row .sub { font-size: 12.5px; color: var(--dim); margin-top: 2px; }
+.spot-row .rv-link { display: flex; align-items: center; gap: 3px; color: var(--accent); font-weight: 700; font-size: 13px; white-space: nowrap; }
+.spot-row .rv-link svg, .btn svg { width: 16px; height: 16px; vertical-align: -3px; }
+#rv { position: fixed; inset: 0; z-index: 80; background: #000; }
+#rv-view { position: absolute; inset: 0; }
+#rv .rv-bar { position: absolute; left: 12px; right: 12px; top: calc(env(safe-area-inset-top) + 12px); display: flex; justify-content: space-between; align-items: center; z-index: 2; pointer-events: none; }
+#rv .rv-bar span { background: rgba(0,0,0,.55); color: #fff; font-weight: 700; padding: 7px 14px; border-radius: 16px; }
+#rv .rv-bar button { pointer-events: auto; font-size: 18px; }
+.crop { position: relative; width: min(280px, 78vw); aspect-ratio: 1; margin: 0 auto 10px; border-radius: 18px; overflow: hidden; touch-action: none; }
 .crop canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 .crop::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(circle at center, transparent 49.5%, rgba(0,0,0,.55) 50%);
   box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); }.k-place { display: flex; flex-direction: column; align-items: center; cursor: pointer; }

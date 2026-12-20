@@ -68,6 +68,10 @@ var ICONS = {
   down: '<path d="M6 9l6 6 6-6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   pause: '<path d="M9 6v12M15 6v12"/>',
+  pano: '<circle cx="12" cy="5.5" r="2.3"/><path d="M9.5 20.5v-5.5L8 14v-3.5A2 2 0 0 1 10 8.5h4a2 2 0 0 1 2 2V14l-1.5 1v5.5"/>',
+  spotplus: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0"/><path d="M18 14v6M15 17h6"/>',
+  nav: '<path d="M3.5 11L20 4l-7 16.5-2-7.5z"/>',
+  star: '<path d="M12 3.8l2.5 5.1 5.6.8-4 3.9.9 5.6-5-2.6-5 2.6.9-5.6-4-3.9 5.6-.8z"/>',
   walk: '<circle cx="13.5" cy="4.5" r="1.8"/><path d="M9.5 21l2.2-6.5 2.8 2.7V21M8 12.5l2.2-4.2 3.8.9 1.8 2.8 2.2 1M11.7 14.5l-.9-4"/>',
   plane: '<path d="M10.5 4.5a1.5 1.5 0 0 1 3 0V9l7.5 4.5v2l-7.5-2.3V18l2 1.6V21L12 20l-3.5 1v-1.4l2-1.6v-4.8L3 15.5v-2L10.5 9z"/>',
   car: '<path d="M5 16v2.5M19 16v2.5M4 16h16v-4l-2-5H6l-2 5z"/><path d="M7.5 13h.01M16.5 13h.01"/>',
@@ -94,6 +98,7 @@ var N = {
   notify: function (t, x, place) { if (hasNative) call(function () { Android.notify(t, x, !!place); }); },
   vibrate: function (ms) { if (hasNative) call(function () { Android.vibrate(ms); }); else if (navigator.vibrate) navigator.vibrate(ms); },
   share: function (t) { if (hasNative) call(function () { Android.share(t); }); else if (navigator.share) navigator.share({ text: t }).catch(function () { }); else toast(t); },
+  openUrl: function (u) { if (hasNative) call(function () { Android.openUrl(u); }); else window.open(u, '_blank'); },
   openMap: function (a, b, l) { if (hasNative) call(function () { Android.openMap(a, b, l); }); else window.open('https://www.google.com/maps/search/?api=1&query=' + a + ',' + b, '_blank'); },
   requestLocation: function () { if (hasNative) call(function () { Android.requestLocation(); }); else browserGeo(); },
   appSettings: function () { if (hasNative) call(function () { Android.openAppSettings(); }); },
@@ -791,6 +796,7 @@ function initMap() {
   });
   gl.on('movestart', function (e) { if (e.originalEvent) { map.follow = null; closeCircleMenu(); } });
   gl.on('click', function (e) { onMapTap(e.point.x, e.point.y); });
+  attachLongPress($('gl'), function (x, y) { var ll = gl.unproject([x, y]); return { lat: ll.lat, lon: ll.lng }; });
   applyMapStyle();
   if (S.map3d) setTimeout(function () { set3d(true); }, 300); else update3dButtons();
 }
@@ -919,6 +925,7 @@ function drawMap() {
     var s = toScreen(m.shownLat, m.shownLon), h = drawAvatar(s[0] + spread(c, m), s[1], m, m.id === ui.selected);
     hitAvatars.push({ id: m.id, x: h[0], y: h[1] });
   });
+  if (map.spot) drawSpot();
   ctx.font = '9.5px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
   var at = credit(), tw = ctx.measureText(at).width, by = map.H - sheet.h;
   ctx.fillStyle = isDark ? 'rgba(17,24,22,.6)' : 'rgba(255,255,255,.7)'; ctx.fillRect(4, by - 17, tw + 8, 14);
@@ -943,7 +950,7 @@ function fitAll() {
   map.lat = y2lat(midY + shiftPx / ws(map.zoom)); map.dirty = true;
 }
 function onMapTap(x, y) {
-  if (!S.seeded || ui.adding) return;
+  if (!S.seeded || ui.adding || Date.now() - lpAt < 700) return;
   closeCircleMenu();
   var best = null, bd = 38;
   hitAvatars.forEach(function (h) { var d = Math.hypot(h.x - x, h.y - y); if (d < bd) { bd = d; best = h.id; } });
@@ -988,7 +995,7 @@ function loadKakao() {
   if (!key || kk.loading || kk.ready || !online || Date.now() - kk.failedAt < 60000) return;
   kk.loading = true;
   var sc = document.createElement('script');
-  sc.src = 'https://dapi.kakao.com/v2/maps/sdk.js?appkey=' + encodeURIComponent(key) + '&autoload=false';
+  sc.src = 'https://dapi.kakao.com/v2/maps/sdk.js?appkey=' + encodeURIComponent(key) + '&libraries=services&autoload=false';
   sc.onload = function () {
     try { kakao.maps.load(initKakao); } catch (e) { kk.loading = false; kk.failedAt = Date.now(); }
   };
@@ -1009,6 +1016,7 @@ function initKakao() {
   kakao.maps.event.addListener(kk.map, 'dragstart', function () { map.follow = null; closeCircleMenu(); });
   kakao.maps.event.addListener(kk.map, 'click', function () { closeCircleMenu(); });
   kakao.maps.event.addListener(kk.map, 'idle', checkEngine);
+  attachLongPress($('kmap'), function (x, y) { var c = kk.map.getProjection().coordsFromContainerPoint(new kakao.maps.Point(x, y)); return { lat: c.getLat(), lon: c.getLng() }; });
   kk.ready = true; kk.loading = false;
   layoutKakao(); checkEngine();
 }
@@ -1115,6 +1123,107 @@ function kakaoOverlays() {
     }
   }
 }
+// ------------------------------------------------------------------ long-press a spot: road view, nearby shops and their reviews
+var lpAt = 0, spotOv = null, spotSeq = 0;
+/** Press and hold ~0.55 s without moving: open "this spot". toLL turns a point in the element into lat/lon. */
+function attachLongPress(el, toLL) {
+  var timer = 0, start = null, downs = 0;
+  function cancel() { clearTimeout(timer); timer = 0; start = null; }
+  el.addEventListener('pointerdown', function (e) {
+    downs++;
+    if (downs > 1 || !e.isPrimary || (e.target.closest && e.target.closest('.k-av,.k-place,.k-spot'))) { cancel(); return; }
+    var r = el.getBoundingClientRect(); start = [e.clientX, e.clientY, e.clientX - r.left, e.clientY - r.top];
+    timer = setTimeout(function () {
+      if (!start || ui.adding) return;
+      timer = 0; lpAt = Date.now(); N.vibrate(18);
+      var ll = toLL(start[2], start[3]); start = null;
+      if (ll) openSpot(ll.lat, ll.lon);
+    }, 550);
+  });
+  el.addEventListener('pointermove', function (e) { if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 10) cancel(); });
+  function up() { downs = Math.max(0, downs - 1); cancel(); }
+  el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up); el.addEventListener('pointerleave', function () { downs = 0; cancel(); });
+  el.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+}
+function kakaoOn() { return map.engine === 'kakao' && kk.ready && window.kakao && kakao.maps; }
+function showSpotMarker(lat, lon) {
+  map.spot = { lat: lat, lon: lon }; map.dirty = true;
+  if (kakaoOn()) {
+    var el = document.createElement('div'); el.className = 'k-spot';
+    spotOv = new kakao.maps.CustomOverlay({ content: el, position: new kakao.maps.LatLng(lat, lon), xAnchor: 0.5, yAnchor: 1, zIndex: 40 });
+    spotOv.setMap(kk.map);
+  }
+}
+function clearSpot() {
+  if (spotOv) { spotOv.setMap(null); spotOv = null; }
+  if (map.spot) { map.spot = null; map.dirty = true; }
+}
+function drawSpot() {
+  var s = toScreen(map.spot.lat, map.spot.lon), x = s[0], y = s[1];
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.3)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2;
+  ctx.beginPath(); ctx.arc(x, y - 26, 13, Math.PI * 0.7, Math.PI * 2.3); ctx.lineTo(x, y); ctx.closePath(); ctx.fillStyle = '#E5484D'; ctx.fill(); ctx.restore();
+  ctx.beginPath(); ctx.arc(x, y - 26, 5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
+}
+function openSpot(lat, lon) {
+  clearSpot(); showSpotMarker(lat, lon);
+  var korea = kakaoOn() && inKorea(lat, lon), id = ++spotSeq;
+  var btn = function (act, ic, label) { return '<button class="spot-btn" data-act="' + act + '">' + icon(ic) + '<span>' + esc(label) + '</span></button>'; };
+  ui.spot = { lat: lat, lon: lon, korea: korea, name: '' };
+  openModal('<div class="spot-head"><div class="muted">' + esc(T('spotTitle')) + '</div><h2 id="spot-addr">' + esc(addrOf(lat, lon)) + '</h2></div>' +
+    '<div class="spot-actions">' + btn('spot-view', 'pano', T(korea ? 'roadview' : 'streetView')) + btn('spot-place', 'spotplus', T('addAsPlace')) + btn('spot-go', 'nav', T('directions')) + '</div>' +
+    '<div class="section-title">' + esc(T('nearbyReviews')) + '</div>' +
+    (korea ? '<div class="spot-list" id="spot-list"><div class="muted">' + esc(T('searching')) + '</div></div>'
+      : '<button class="btn wide" data-act="spot-google">' + icon('star') + ' ' + esc(T('reviewsGoogle')) + '</button>') +
+    '<button class="btn wide text" data-act="close-modal" style="margin-top:6px">' + esc(T('close')) + '</button>');
+  if (!korea) return;
+  var pos = new kakao.maps.LatLng(lat, lon), sv = kakao.maps.services;
+  new sv.Geocoder().coord2Address(lon, lat, function (res, status) {
+    if (id !== spotSeq || status !== sv.Status.OK || !res[0]) return;
+    var a = res[0].road_address ? res[0].road_address.address_name : res[0].address.address_name, el = $('spot-addr');
+    if (el && a) { el.textContent = a; ui.spot.name = a; }
+  });
+  var cats = ['FD6', 'CE7', 'CS2', 'MT1', 'HP8', 'PM9', 'AT4', 'BK9'], left = cats.length, found = {}, places = new sv.Places();
+  cats.forEach(function (code) {
+    places.categorySearch(code, function (res, status) {
+      if (status === sv.Status.OK) res.forEach(function (p) { found[p.id] = p; });
+      if (--left === 0 && id === spotSeq) showNearby(found);
+    }, { location: pos, radius: 120, sort: sv.SortBy.DISTANCE });
+  });
+}
+function showNearby(found) {
+  var el = $('spot-list'); if (!el) return;
+  var list = Object.keys(found).map(function (k) { return found[k]; }).sort(function (a, b) { return a.distance - b.distance; }).slice(0, 12);
+  if (!list.length) { el.innerHTML = '<div class="muted">' + esc(T('nothingNear')) + '</div>'; return; }
+  el.innerHTML = list.map(function (p) {
+    var cat = (p.category_name || '').split('>').pop().trim();
+    return '<button class="spot-row" data-act="spot-review" data-val="' + esc(p.place_url) + '"><div class="grow"><div class="name">' + esc(p.place_name) + '</div>' +
+      '<div class="sub">' + esc(cat) + ' · ' + esc(fmtDist(+p.distance)) + '</div></div><span class="rv-link">' + icon('star') + esc(T('review')) + '</span></button>';
+  }).join('');
+}
+function openRoadview(lat, lon) {
+  var box = document.createElement('div'); box.id = 'rv';
+  box.innerHTML = '<div id="rv-view"></div><div class="rv-bar"><span>' + esc(T('roadview')) + '</span><button class="fab" id="rv-close" aria-label="' + esc(T('close')) + '">✕</button></div>';
+  document.body.appendChild(box);
+  $('rv-close').addEventListener('click', function () { box.remove(); });
+  var pos = new kakao.maps.LatLng(lat, lon), rv = new kakao.maps.Roadview($('rv-view'));
+  new kakao.maps.RoadviewClient().getNearestPanoId(pos, 80, function (pano) {
+    if (!pano) { box.remove(); toast(T('noRoadview')); return; }
+    rv.setPanoId(pano, pos);
+  });
+}
+function spotAction(act, val) {
+  var s = ui.spot; if (!s) return;
+  if (act === 'spot-view') {
+    if (s.korea) { closeModal(); openRoadview(s.lat, s.lon); }
+    else N.openUrl('https://www.google.com/maps/@?api=1&map_action=pano&viewpoint=' + s.lat + ',' + s.lon);
+  } else if (act === 'spot-place') { closeModal(); openPlaceForm(null, s.lat, s.lon); }
+  else if (act === 'spot-go') {
+    N.openUrl(s.korea ? 'https://map.kakao.com/link/to/' + encodeURIComponent(s.name || T('spotTitle')) + ',' + s.lat + ',' + s.lon
+      : 'https://www.google.com/maps/dir/?api=1&destination=' + s.lat + ',' + s.lon);
+  } else if (act === 'spot-google') N.openUrl('https://www.google.com/maps/search/?api=1&query=' + s.lat + ',' + s.lon);
+  else if (act === 'spot-review' && val) N.openUrl(val);
+}
+
 // ------------------------------------------------------------------ bottom sheet: follows the finger, settles with a spring
 var ui = { tab: 'location', sheetTab: 'people', selected: null, pages: [], sheet: 1, adding: false, modal: null, inboxSeg: 'chat', tripFilter: 0 };
 var NAV_H = 64, SHEET_STOPS = [0.2, 0.44, 0.86];
@@ -1469,7 +1578,7 @@ function sendChat() {
 
 // ------------------------------------------------------------------ modals
 function openModal(html) { var m = $('modal'); m.innerHTML = '<div class="modal-card"><div class="grip"></div>' + html + '</div>'; m.classList.remove('hidden'); ui.modal = true; }
-function closeModal() { $('modal').classList.add('hidden'); $('modal').innerHTML = ''; ui.modal = null; if (map.draft) { map.draft = null; draft = null; map.dirty = true; } }
+function closeModal() { clearSpot(); ui.spot = null; $('modal').classList.add('hidden'); $('modal').innerHTML = ''; ui.modal = null; if (map.draft) { map.draft = null; draft = null; map.dirty = true; } }
 var draft = null;
 function openPlaceForm(p, lat, lon) {
   draft = p ? { id: p.id, name: p.name, kind: p.kind, lat: p.lat, lon: p.lon, radius: p.radius, arrive: p.arrive, leave: p.leave }
@@ -1604,13 +1713,14 @@ document.addEventListener('click', function (e) {
     case 'clear-tiles': N.clearTiles(); toast(T('clearedMap')); setTimeout(renderPage, 600); break;
     case 'tile-save': { var u = ($('tile-url').value || '').trim(); if (!/^https:\/\/.+\{z\}.*\{x\}.*\{y\}/.test(u)) { toast(T('tileBad')); break; } S.tileUrl = u; S.mapStyle = 'custom'; resetTiles(); save(); toast(T('saved')); map.dirty = true; break; }
     case 'tile-reset': S.tileUrl = DEFAULT_TILE; S.mapStyle = 'bright'; resetTiles(); save(); renderPage(); map.dirty = true; break;
+    case 'spot-view': case 'spot-place': case 'spot-go': case 'spot-google': case 'spot-review': spotAction(act, a.getAttribute('data-val')); break;
     case 'set-style': {
       var sv = a.getAttribute('data-val'); closeModal();
       if (sv === 'satellite' && !S.maptilerKey && map.engine !== 'kakao') { toast(T('needKey')); goTab('settings'); openPage('map'); break; }
       S.mapStyle = sv; save(); resetTiles(); applyKakaoType(); break;
     }
     case 'kk-save': { S.kakaoKey = ($('kk-key').value || '').trim(); save(); kk.failedAt = 0; toast(T('saved')); if (!kk.ready) checkEngine(); else toast(T('kakaoRestart')); renderPage(); break; }
-    case 'mt-save': { S.maptilerKey = (mt-key.value || '').trim(); if (S.maptilerKey) S.mapStyle = 'satellite'; save(); resetTiles(); toast(T('saved')); renderPage(); break; }
+    case 'mt-save': { S.maptilerKey = ($('mt-key').value || '').trim(); if (S.maptilerKey) S.mapStyle = 'satellite'; save(); resetTiles(); toast(T('saved')); renderPage(); break; }
     case 'set-opt': {
       var key = a.getAttribute('data-key'), val = a.getAttribute('data-val');
       if (key === 'retention' || key === 'speedLimit') val = Number(val);

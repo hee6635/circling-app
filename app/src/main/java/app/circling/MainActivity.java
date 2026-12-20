@@ -363,6 +363,12 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void openUrl(String url) {
+            if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) return;
+            main.post(() -> openExternal(Uri.parse(url)));
+        }
+
+        @JavascriptInterface
         public void openMap(double lat, double lon, String label) {
             Uri geo = Uri.parse("geo:" + lat + "," + lon + "?q=" + lat + "," + lon + "(" + Uri.encode(label) + ")");
             main.post(() -> {
