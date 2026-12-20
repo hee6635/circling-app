@@ -26,7 +26,20 @@ var DEFAULT_TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 // and a dark version is derived from the same style. 'custom' = a raster tile URL the user typed.
 var OFM = 'https://tiles.openfreemap.org/styles/';
 var MAP_STYLES = ['liberty', 'positron', 'satellite'];
-var VECTOR_CREDIT = '© OpenFreeMap © OpenMapTiles © OpenStreetMap';
+var VECTOR_CREDIT = '© OpenFreeMap © OpenMapTiles © OpenStreetMap · Overture Maps';
+// Building shapes from Overture Maps (OSM plus machine-detected footprints), which fill in the many
+// Korean towns where OpenStreetMap has roads but no buildings. Releases come monthly and old ones are
+// removed, so the newest release is looked up at start and remembered.
+var OVERTURE_BUCKET = 'https://overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com/';
+var OVERTURE_DEFAULT = '2026-12-16.0';
+function overtureUrl() { return 'pmtiles://' + OVERTURE_BUCKET + 'tiles/' + (S.overtureRelease || OVERTURE_DEFAULT) + '/buildings.pmtiles'; }
+function findOvertureRelease() {
+  fetch(OVERTURE_BUCKET + '?list-type=2&prefix=tiles/&delimiter=/').then(function (r) { return r.text(); }).then(function (xml) {
+    var found = (xml.match(/tiles\/\d{4}-\d{2}-\d{2}\.\d+\//g) || []).map(function (p) { return p.slice(6, -1); }).sort();
+    var newest = found[found.length - 1];
+    if (newest && newest !== S.overtureRelease) { S.overtureRelease = newest; save(); resetTiles(); }
+  }).catch(function () { });
+}
 var KINDS = [['home', 'kHome', '⌂'], ['school', 'kSchool', '✎'], ['work', 'kWork', '■'], ['shop', 'kShop', '◆'], ['gym', 'kGym', '▲'], ['other', 'kOther', '●']];
 var COLORS = ['#1F8A6B', '#E07A5F', '#3D7DD8', '#D9A23B', '#8E6CC9', '#D6597A', '#2BA3B5', '#7A8C3C'];
 var MI_COUNTRIES = ['US', 'GB', 'LR', 'MM'];
@@ -181,7 +194,7 @@ var KEY = 'circling.v1';
 var S = null;
 function defaults() {
   return {
-    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '',
+    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '',
     sharing: true, driveDetect: true, notif: { arrive: true, leave: true, battery: true, chat: true, speed: false, brake: false }, speedLimit: null,
     origin: null, originFallback: true, seeded: false, gps: null, phoneBattery: -1, phoneCharging: false, myTrip: null, addr: {}, lastTick: now(), lastPrune: 0
   };
@@ -498,7 +511,8 @@ function libertyStyle(raw, dark) {
       setPaint(l, 'text-color', P.text); setPaint(l, 'text-halo-color', P.halo); setPaint(l, 'text-halo-width', 1.5); setPaint(l, 'text-halo-blur', 0);
       return;
     }
-    if (id === 'building') {
+    if (id === 'building' || id === 'building-3d') { hide(l); return; }   // replaced by Overture buildings below
+    if (id === 'building-osm') {
       setPaint(l, 'fill-color', P.building); setPaint(l, 'fill-outline-color', P.buildingLine);
       setPaint(l, 'fill-opacity', ['interpolate', ['linear'], ['zoom'], 13, 0, 14, 1]); l.minzoom = 13; delete l.maxzoom; return;   // Liberty stops flat buildings at z14 (it shows 3D above): keep them at every zoom
     }
@@ -524,8 +538,29 @@ function libertyStyle(raw, dark) {
       else setPaint(l, 'line-color', /casing/.test(id) ? P.casing : P.road);
     }
   });
+  addOverture(st, P);
   st.light = { anchor: 'viewport', color: '#FFFFFF', intensity: 0.35 };
   return st;
+}
+/** Overture buildings: flat fill under the roads, 3D blocks under the labels. */
+function addOverture(st, P) {
+  if (!window.pmtiles) return;
+  st.sources.overture = { type: 'vector', url: overtureUrl(), attribution: '© Overture Maps Foundation' };
+  var firstRoad = -1, firstLabel = -1;
+  st.layers.forEach(function (l, i) {
+    if (firstRoad < 0 && l['source-layer'] === 'transportation') firstRoad = i;
+    if (firstLabel < 0 && l.type === 'symbol') firstLabel = i;
+  });
+  var fill = { id: 'ob-fill', type: 'fill', source: 'overture', 'source-layer': 'building', minzoom: 13,
+    paint: { 'fill-color': P.building, 'fill-outline-color': P.buildingLine, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 13, 0, 14, 1] } };
+  var ext = { id: 'ob-3d', type: 'fill-extrusion', source: 'overture', 'source-layer': 'building', minzoom: 15,
+    layout: { visibility: map.is3d ? 'visible' : 'none' },
+    paint: { 'fill-extrusion-color': P.extrude, 'fill-extrusion-opacity': 0.9,
+      'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 15, 0, 15.6, ['coalesce', ['get', 'height'], ['*', ['get', 'num_floors'], 3], 12]],
+      'fill-extrusion-base': ['coalesce', ['get', 'min_height'], 0] } };
+  if (firstLabel < 0) firstLabel = st.layers.length;
+  st.layers.splice(firstLabel, 0, ext);
+  st.layers.splice(firstRoad < 0 ? 1 : firstRoad, 0, fill);
 }
 /** Satellite photo underneath, with only roads and place names from the vector map on top. */
 function satelliteStyle(raw) {
@@ -635,7 +670,7 @@ function set3d(on) {
   var gl = map.gl; if (!gl) return;
   if (map.is3d) { gl.dragRotate.enable(); gl.touchZoomRotate.enableRotation(); }
   else { gl.dragRotate.disable(); gl.touchZoomRotate.disableRotation(); }
-  if (gl.getLayer('building-3d')) gl.setLayoutProperty('building-3d', 'visibility', map.is3d ? 'visible' : 'none');
+  if (gl.getLayer('ob-3d')) gl.setLayoutProperty('ob-3d', 'visibility', map.is3d ? 'visible' : 'none');
   map.styleKey = map.styleKey.replace(/\/[23]\//, '/' + (map.is3d ? 3 : 2) + '/');
   var to = { pitch: map.is3d ? 48 : 0, duration: reduced ? 0 : 700 };
   if (map.is3d && map.zoom < 15.5) to.zoom = 16;
@@ -655,6 +690,8 @@ function update3dButtons() {
 
 function initMap() {
   if (!window.maplibregl) { console.warn('MapLibre missing'); return; }
+  if (window.pmtiles) maplibregl.addProtocol('pmtiles', new pmtiles.Protocol().tile);
+  findOvertureRelease();
   var gl = new maplibregl.Map({
     container: 'gl', style: { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': isDark ? '#141a18' : '#F2F5F2' } }] },
     center: [map.lon, map.lat], zoom: map.zoom, minZoom: 2, maxZoom: 19, maxPitch: 60, attributionControl: false, pitchWithRotate: false, dragRotate: false,

@@ -27,11 +27,12 @@ jobs:
             https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/woff2/PretendardVariable.woff2 \
             || echo "::warning::Pretendard download failed - the app falls back to the system font"
 
-      - name: Download MapLibre GL JS (BSD-3-Clause)
+      - name: Download MapLibre GL JS (BSD-3-Clause) and PMTiles (BSD-3-Clause)
         run: |
           mkdir -p app/src/main/assets/vendor
           curl -fsSL --retry 3 -o app/src/main/assets/vendor/maplibre-gl.js https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js
           curl -fsSL --retry 3 -o app/src/main/assets/vendor/maplibre-gl.css https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css
+          curl -fsSL --retry 3 -o app/src/main/assets/vendor/pmtiles.js https://unpkg.com/pmtiles@3.2.1/dist/pmtiles.js
 
       - name: Signing key
         env:
