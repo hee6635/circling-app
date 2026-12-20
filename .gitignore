@@ -8,3 +8,5 @@ keystore*.txt
 .idea/
 *.iml
 app/src/main/assets/fonts/*.woff2
+app/src/main/assets/vendor/
+app/src/main/assets/_preview.html

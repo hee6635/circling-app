@@ -50,6 +50,9 @@ public class MainActivity extends Activity {
     private static final String CH_GENERAL = "general";
     private static final int REQ_LOC = 1;
     private static final int REQ_NOTIF = 2;
+    /** The page is served from this https origin (mapped to the APK's assets) so the map engine's workers and fetches run in a normal secure origin. */
+    static final String APP_HOST = "appassets.androidplatform.net";
+    static final String APP_URL = "https://" + APP_HOST + "/assets/index.html";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<String> pending = new ArrayList<>();
@@ -97,7 +100,9 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-                String u = r.getUrl().toString();
+                Uri uri = r.getUrl();
+                if (APP_HOST.equals(uri.getHost())) return asset(uri.getPath());
+                String u = uri.toString();
                 if ("GET".equalsIgnoreCase(r.getMethod()) && TileCache.isTile(u)) return tiles.get(u, online);
                 return null;
             }
@@ -105,7 +110,7 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 Uri u = r.getUrl();
-                if ("file".equals(u.getScheme())) return false;
+                if (APP_HOST.equals(u.getHost())) return false;
                 openExternal(u);
                 return true;
             }
@@ -119,12 +124,24 @@ public class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new Bridge(), "Android");
-        web.loadUrl("file:///android_asset/index.html");
+        web.loadUrl(APP_URL);
 
         lm = (LocationManager) getSystemService(LOCATION_SERVICE);
         registerReceiver(batteryRx, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         registerNetwork();
         askPermissions();
+    }
+
+    private WebResourceResponse asset(String path) {
+        if (path == null || !path.startsWith("/assets/") || path.contains("..")) return null;
+        String p = path.substring("/assets/".length());
+        String mime = p.endsWith(".html") ? "text/html" : p.endsWith(".js") ? "text/javascript" : p.endsWith(".css") ? "text/css"
+                : p.endsWith(".woff2") ? "font/woff2" : p.endsWith(".png") ? "image/png" : p.endsWith(".svg") ? "image/svg+xml" : p.endsWith(".json") ? "application/json" : "application/octet-stream";
+        try {
+            return new WebResourceResponse(mime, "UTF-8", getAssets().open(p));
+        } catch (Exception e) {
+            return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", new java.util.HashMap<>(), new java.io.ByteArrayInputStream(new byte[0]));
+        }
     }
 
     @Override

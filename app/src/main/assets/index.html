@@ -5,10 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>Circling</title>
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div id="app">
+  <div id="gl"></div>
   <canvas id="map"></canvas>
   <div id="crosshair" class="hidden"><div class="cross-dot"></div></div>
 
@@ -17,8 +19,8 @@
     <div id="gps-chip" class="float-chip hidden"></div>
   </div>
   <div id="map-fabs">
+    <button class="fab" id="fab-layers"></button>
     <button class="fab" id="fab-locate"></button>
-    <button class="fab" id="fab-fit"></button>
   </div>
   <div id="map-actions">
     <button class="pill-btn" id="btn-checkin"></button>
@@ -50,6 +52,7 @@
   <div id="modal" class="hidden"></div>
   <div id="toast" class="hidden"></div>
 </div>
+<script src="vendor/maplibre-gl.js"></script>
 <script src="i18n.js"></script>
 <script src="app.js"></script>
 </body>

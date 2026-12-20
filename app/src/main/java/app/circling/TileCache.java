@@ -18,13 +18,16 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
- * "Saved map": keeps street-map tiles the user has already looked at, so the map still shows
+ * "Saved map": keeps map files (vector tiles, style, fonts, icons, or raster tiles) the user has already looked at, so the map still shows
  * offline. Only tiles the WebView asks for are stored (no bulk prefetching, per the OSM tile
  * policy). Up to 200 MB, oldest first out, refreshed after 7 days when online.
  */
 final class TileCache {
     static final long MAX_BYTES = 200L * 1024 * 1024;
     static final long FRESH_MS = 7L * 24 * 3600 * 1000;
+    /** Style and tile-index files point at the current tile build, so they are checked daily. */
+    static final long FRESH_INDEX_MS = 24L * 3600 * 1000;
+    private static final String VECTOR_HOST = "https://tiles.openfreemap.org/";
     private static final Pattern TILE = Pattern.compile(
             "^https://[^?#]+/\\d+/\\d+/\\d+(@2x)?\\.(png|jpg|jpeg|webp)(\\?[^#]*)?$");
     private static final String UA = "Circling/1.0 (Android; private family location app)";
@@ -40,14 +43,15 @@ final class TileCache {
     }
 
     static boolean isTile(String url) {
-        return url != null && TILE.matcher(url).matches();
+        return url != null && (url.startsWith(VECTOR_HOST) || TILE.matcher(url).matches());
     }
 
     WebResourceResponse get(String url, boolean online) {
         File f = new File(dir, key(url));
         boolean have = f.isFile() && f.length() > 0;
         String mime = mime(url);
-        if (have && (!online || System.currentTimeMillis() - f.lastModified() < FRESH_MS)) {
+        long fresh = mime.equals("application/json") ? FRESH_INDEX_MS : FRESH_MS;
+        if (have && (!online || System.currentTimeMillis() - f.lastModified() < fresh)) {
             if (!online) servedOffline++;
             return file(f, mime);
         }
@@ -147,6 +151,10 @@ final class TileCache {
 
     private static String mime(String url) {
         String u = url.toLowerCase();
+        int q = u.indexOf('?');
+        if (q >= 0) u = u.substring(0, q);
+        if (u.endsWith(".pbf") || u.endsWith(".mvt")) return "application/x-protobuf";
+        if (u.endsWith(".json") || (u.startsWith(VECTOR_HOST) && !u.endsWith(".png"))) return "application/json";
         if (u.contains(".jpg") || u.contains(".jpeg")) return "image/jpeg";
         if (u.contains(".webp")) return "image/webp";
         return "image/png";
