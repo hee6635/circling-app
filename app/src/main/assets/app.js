@@ -1200,16 +1200,33 @@ function showNearby(found) {
       '<div class="sub">' + esc(cat) + ' · ' + esc(fmtDist(+p.distance)) + '</div></div><span class="rv-link">' + icon('star') + esc(T('review')) + '</span></button>';
   }).join('');
 }
+/** Road view with a small map on top: where you stand, which way you look, blue lines where road view exists. Tap the map to jump there. */
 function openRoadview(lat, lon) {
   var box = document.createElement('div'); box.id = 'rv';
-  box.innerHTML = '<div id="rv-view"></div><div class="rv-bar"><span>' + esc(T('roadview')) + '</span><button class="fab" id="rv-close" aria-label="' + esc(T('close')) + '">✕</button></div>';
+  box.innerHTML = '<div id="rv-map"></div><div id="rv-view"></div>' +
+    '<div class="rv-bar"><span>' + esc(T('roadview')) + '</span><button class="fab" id="rv-close" aria-label="' + esc(T('close')) + '">✕</button></div>';
   document.body.appendChild(box);
   $('rv-close').addEventListener('click', function () { box.remove(); });
-  var pos = new kakao.maps.LatLng(lat, lon), rv = new kakao.maps.Roadview($('rv-view'));
-  new kakao.maps.RoadviewClient().getNearestPanoId(pos, 80, function (pano) {
+  var M = kakao.maps, pos = new M.LatLng(lat, lon), client = new M.RoadviewClient();
+  var mini = new M.Map($('rv-map'), { center: pos, level: 3 });
+  if (mini.addOverlayMapTypeId && M.MapTypeId.ROADVIEW) mini.addOverlayMapTypeId(M.MapTypeId.ROADVIEW);
+  var walker = document.createElement('div'); walker.className = 'rv-walker'; walker.innerHTML = '<div class="cone"></div><div class="me"></div>';
+  var wOv = new M.CustomOverlay({ content: walker, position: pos, xAnchor: 0.5, yAnchor: 0.5, zIndex: 5 });
+  wOv.setMap(mini);
+  var rv = new M.Roadview($('rv-view'));
+  function follow() { var p = rv.getPosition && rv.getPosition(); if (!p) return; wOv.setPosition(p); mini.setCenter(p); }
+  function turn() { var v = rv.getViewpoint && rv.getViewpoint(); if (v) walker.firstChild.style.transform = 'rotate(' + v.pan + 'deg)'; }
+  M.event.addListener(rv, 'init', function () { follow(); turn(); });
+  M.event.addListener(rv, 'position_changed', follow);
+  M.event.addListener(rv, 'viewpoint_changed', turn);
+  M.event.addListener(mini, 'click', function (e) {
+    client.getNearestPanoId(e.latLng, 50, function (id) { if (id) rv.setPanoId(id, e.latLng); else toast(T('noRoadview')); });
+  });
+  client.getNearestPanoId(pos, 80, function (pano) {
     if (!pano) { box.remove(); toast(T('noRoadview')); return; }
     rv.setPanoId(pano, pos);
   });
+  setTimeout(function () { mini.relayout(); mini.setCenter(pos); }, 50);
 }
 function spotAction(act, val) {
   var s = ui.spot; if (!s) return;

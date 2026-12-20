@@ -83,7 +83,12 @@ input, select, textarea { font: inherit; letter-spacing: inherit; color: inherit
 .spot-row .rv-link { display: flex; align-items: center; gap: 3px; color: var(--accent); font-weight: 700; font-size: 13px; white-space: nowrap; }
 .spot-row .rv-link svg, .btn svg { width: 16px; height: 16px; vertical-align: -3px; }
 #rv { position: fixed; inset: 0; z-index: 80; background: #000; }
-#rv-view { position: absolute; inset: 0; }
+#rv-map { position: absolute; left: 0; right: 0; top: 0; height: 38%; }
+#rv-view { position: absolute; left: 0; right: 0; bottom: 0; top: 38%; border-top: 3px solid #fff; }
+.rv-walker { position: relative; width: 64px; height: 64px; pointer-events: none; }
+.rv-walker .cone { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from -32deg, rgba(31,138,107,.55) 0 64deg, transparent 64deg); }
+.rv-walker .me { position: absolute; left: 50%; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; background: #1F8A6B;
+  border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); box-sizing: border-box; }
 #rv .rv-bar { position: absolute; left: 12px; right: 12px; top: calc(env(safe-area-inset-top) + 12px); display: flex; justify-content: space-between; align-items: center; z-index: 2; pointer-events: none; }
 #rv .rv-bar span { background: rgba(0,0,0,.55); color: #fff; font-weight: 700; padding: 7px 14px; border-radius: 16px; }
 #rv .rv-bar button { pointer-events: auto; font-size: 18px; }
