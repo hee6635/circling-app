@@ -786,13 +786,17 @@ function initMap() {
     localIdeographFontFamily: '"Pretendard", "Noto Sans KR", "Noto Sans CJK KR", "Apple SD Gothic Neo", sans-serif', fadeDuration: 150
   });
   gl.touchZoomRotate.disableRotation(); gl.keyboard.disableRotation();
+  // a longer, softer glide after a fling (iOS scroll view feel); default stops short and abrupt
+  gl.dragPan.enable({ linearity: 0.18, easing: function (t) { return 1 - Math.pow(1 - t, 3.2); }, deceleration: 1500, maxSpeed: 2200 });
+  if (gl.scrollZoom.setWheelZoomRate) gl.scrollZoom.setWheelZoomRate(1 / 300);
   map.gl = gl; map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom }; map.is3d = false;
   gl.on('style.load', function () { addGroundLayers(); map.dirty = true; });
   gl.on('rotate', update3dButtons);
   gl.on('pitch', function () { map.dirty = true; });
   gl.on('move', function () {
     var c = gl.getCenter(); map.lat = c.lat; map.lon = c.lng; map.zoom = gl.getZoom();
-    map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom }; map.dirty = true;
+    map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
+    map.dirty = false; try { drawMap(); } catch (e) { console.error(e); }   // same frame as the map, so pins don't trail behind
   });
   gl.on('movestart', function (e) { if (e.originalEvent) { map.follow = null; closeCircleMenu(); } });
   gl.on('click', function (e) { onMapTap(e.point.x, e.point.y); });
@@ -809,7 +813,10 @@ function syncCamera() {
   if (!map.gl) return;
   var to = { center: [map.lon, map.lat], zoom: map.zoom };
   map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
-  if (reduced) map.gl.jumpTo(to); else map.gl.easeTo(Object.assign(to, { duration: 650, easing: function (t) { return 1 - Math.pow(1 - t, 3); } }));
+  var dz = Math.abs(c.zoom - map.zoom);
+  if (reduced) map.gl.jumpTo(to);
+  else if (dz > 1.5) map.gl.flyTo(Object.assign(to, { duration: 1150, curve: 1.25, easing: function (t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; } }));
+  else map.gl.easeTo(Object.assign(to, { duration: 650, easing: function (t) { return 1 - Math.pow(1 - t, 3); } }));
 }
 
 function accentRgb(a) { return isDark ? 'rgba(59,181,143,' + a + ')' : 'rgba(31,138,107,' + a + ')'; }
@@ -870,6 +877,12 @@ var PIN = { r: 27, rSel: 31, gap: 13 };
 function pinCenter(y, selected) { var r = selected ? PIN.rSel : PIN.r; return y - r - 3.5 - PIN.gap; }
 function drawAvatar(x, y, m, selected) {
   var r = selected ? PIN.rSel : PIN.r, cy = pinCenter(y, selected), R = r + 3.5;
+  var dd = disp[m.id];
+  if (m.mode !== 'stay' && dd && dd.shd != null) {
+    var a0 = (dd.shd - 90) * Math.PI / 180, len = selected ? 92 : 80, gr = ctx.createRadialGradient(x, y, 4, x, y, len);
+    gr.addColorStop(0, isDark ? 'rgba(59,181,143,.55)' : 'rgba(31,138,107,.45)'); gr.addColorStop(1, 'rgba(31,138,107,0)');
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, len, a0 - 0.42, a0 + 0.42); ctx.closePath(); ctx.fillStyle = gr; ctx.fill();
+  }
   // the spot itself
   ctx.beginPath(); ctx.arc(x, y, selected ? 16 : 13, 0, Math.PI * 2); ctx.fillStyle = accentRgb(selected ? 0.22 : 0.15); ctx.fill();
   ctx.beginPath(); ctx.arc(x, y, 5.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill();
@@ -892,7 +905,7 @@ function drawTrail(m) {
   if (!m.history || m.history.length < 2) return;
   ctx.beginPath();
   m.history.forEach(function (h, i) { var s = toScreen(h[1], h[2]); if (i) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]); });
-  var e = toScreen(m.shownLat, m.shownLon); ctx.lineTo(e[0], e[1]);
+  var dp = dispPos(m), e = toScreen(dp[0], dp[1]); ctx.lineTo(e[0], e[1]);
   ctx.lineWidth = 4; ctx.lineJoin = 'round'; ctx.strokeStyle = m.color; ctx.globalAlpha = 0.75; ctx.stroke(); ctx.globalAlpha = 1;
 }
 var hitAvatars = [];
@@ -901,14 +914,43 @@ function spread(c, m) {
   var group = c.members.filter(function (x) { return x.mode === 'stay' && x.atPlace === m.atPlace; });
   var k = group.indexOf(m); return (k - (group.length - 1) / 2) * 70;
 }
+/** Where to draw someone right now: glides from the last fix to the new one over about the time between fixes,
+ *  so a moving car slides instead of hopping once a second. Long jumps (app reopened, new fix far away) snap. */
+var disp = {}, gliding = false;
+function dispPos(m) {
+  var d = disp[m.id], tNow = performance.now();
+  if (!d) d = disp[m.id] = { lat: m.shownLat, lon: m.shownLon, toLat: m.shownLat, toLon: m.shownLon, fLat: m.shownLat, fLon: m.shownLon, t0: 0, dur: 1, last: tNow };
+  if (d.toLat !== m.shownLat || d.toLon !== m.shownLon) {
+    var far = dist(d.lat, d.lon, m.shownLat, m.shownLon) > 2000 || reduced;
+    d.fLat = far ? m.shownLat : d.lat; d.fLon = far ? m.shownLon : d.lon;
+    d.toLat = m.shownLat; d.toLon = m.shownLon;
+    d.dur = clamp(tNow - d.last, 300, 1600); d.t0 = tNow; d.last = tNow;
+    if (!far && dist(d.fLat, d.fLon, d.toLat, d.toLon) > 3) {
+      var dy = d.toLat - d.fLat, dx = (d.toLon - d.fLon) * Math.cos(rad(d.toLat)), hd = Math.atan2(dx, dy) * 180 / Math.PI;
+      d.hd = d.hd == null ? hd : d.hd + ((((hd - d.hd) % 360) + 540) % 360 - 180);   // turn the short way round
+    }
+  }
+  var k = clamp((tNow - d.t0) / d.dur, 0, 1);
+  d.lat = d.fLat + (d.toLat - d.fLat) * k; d.lon = d.fLon + (d.toLon - d.fLon) * k;
+  if (k < 1) gliding = true;
+  d.shd = d.hd == null ? null : (d.shd == null ? d.hd : d.shd + (d.hd - d.shd) * 0.12);   // beam turns smoothly
+  if (d.shd != null && Math.abs(d.hd - d.shd) > 0.5) gliding = true;
+  return [d.lat, d.lon];
+}
+/** Following someone: once the camera has arrived, it rides along with their gliding pin every frame. */
 function followStep() {
   if (!map.follow || !S.seeded) return;
   var fm = memberById(circle(), map.follow); if (!fm) return;
-  var at = map.followAt;
-  if (at && at[0] === fm.shownLat && at[1] === fm.shownLon) return;
-  map.followAt = [fm.shownLat, fm.shownLon]; map.lat = fm.shownLat; map.lon = fm.shownLon;
-}
-function drawMap() {
+  var p = dispPos(fm);
+  var busy = map.engine === 'kakao' ? Date.now() < (kk.easeUntil || 0) : map.gl && map.gl.isEasing && map.gl.isEasing();
+  if (busy) return;
+  var mpp = 78271.51696 * Math.cos(rad(p[0])) / Math.pow(2, map.zoom), off = dist(map.lat, map.lon, p[0], p[1]) / mpp;
+  if (off < 0.3) return;
+  if (off > 160) { map.lat = p[0]; map.lon = p[1]; return; }   // far away: glide the camera over (syncCamera)
+  map.lat = p[0]; map.lon = p[1]; map.cam = { lat: p[0], lon: p[1], zoom: map.zoom };
+  if (map.engine === 'kakao' && kk.map) kk.map.setCenter(new kakao.maps.LatLng(p[0], p[1]));
+  else if (map.gl) map.gl.jumpTo({ center: [p[1], p[0]] });
+}function drawMap() {
   if (!map.W) return;
   ctx.setTransform(map.dpr, 0, 0, map.dpr, 0, 0);
   ctx.clearRect(0, 0, map.W, map.H);
@@ -922,7 +964,7 @@ function drawMap() {
   if (sel && map.trail) drawTrail(sel);
   hitAvatars = [];
   c.members.slice().sort(function (a, b) { return (a.id === ui.selected) - (b.id === ui.selected); }).forEach(function (m) {
-    var s = toScreen(m.shownLat, m.shownLon), h = drawAvatar(s[0] + spread(c, m), s[1], m, m.id === ui.selected);
+    var dp = dispPos(m), s = toScreen(dp[0], dp[1]), h = drawAvatar(s[0] + spread(c, m), s[1], m, m.id === ui.selected);
     hitAvatars.push({ id: m.id, x: h[0], y: h[1] });
   });
   if (map.spot) drawSpot();
@@ -932,8 +974,9 @@ function drawMap() {
   ctx.fillStyle = isDark ? '#94A29C' : '#667'; ctx.fillText(at, 8, by - 5);
 }
 function loop() {
-  followStep(); syncCamera();
-  if (map.dirty) { map.dirty = false; try { drawMap(); } catch (e) { console.error(e); } }
+  gliding = false; followStep(); syncCamera();
+  if (gliding) map.dirty = true;
+  if (map.dirty) { map.dirty = false; gliding = false; try { drawMap(); } catch (e) { console.error(e); } if (gliding) map.dirty = true; }
   requestAnimationFrame(loop);
 }
 function fitAll() {
@@ -946,7 +989,7 @@ function fitAll() {
   var h = Math.max(1, map.H - sheet.h - 220), w = Math.max(1, map.W - 140);
   var zx = Math.log2(w / ((lon2x(lo1) - lon2x(lo0)) * 512 + 1e-9)), zy = Math.log2(h / ((lat2y(la0) - lat2y(la1)) * 512 + 1e-9));
   map.zoom = clamp(Math.min(zx, zy), 3, 14.5);
-  var midY = (lat2y(la0) + lat2y(la1)) / 2, shiftPx = (sheet.h - 40) / 2;
+  var midY = (lat2y(la0) + lat2y(la1)) / 2, shiftPx = 0;   // both maps already centre on the visible part
   map.lat = y2lat(midY + shiftPx / ws(map.zoom)); map.dirty = true;
 }
 function onMapTap(x, y) {
@@ -1009,7 +1052,7 @@ function initKakao() {
   function read() {
     if (map.engine !== 'kakao') return;
     var c = kk.map.getCenter(); map.lat = c.getLat(); map.lon = c.getLng(); map.zoom = zoomFromLevel(kk.map.getLevel(), map.lat);
-    map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom }; map.dirty = true;
+    map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
   }
   kakao.maps.event.addListener(kk.map, 'center_changed', read);
   kakao.maps.event.addListener(kk.map, 'zoom_changed', read);
@@ -1047,13 +1090,16 @@ function applyKakaoType() { if (kk.map) kk.map.setMapTypeId(S.mapStyle === 'sate
 /** Kakao's copyright must stay visible, so its map ends where the sheet begins (re-laid out when the sheet settles). */
 function layoutKakao() {
   var el = $('kmap'); if (!el) return;
-  el.style.height = Math.max(200, window.innerHeight - NAV_H - sheet.h + 18) + 'px';
+  var visH = Math.max(200, window.innerHeight - NAV_H - sheet.h + 18);
+  el.style.height = visH + 'px';
   if (kk.map) kk.map.relayout();
+  // MapLibre spans the whole screen: pad it so its centre is the middle of the part you can see
+  if (map.gl) { var gh = map.gl.getContainer().clientHeight; map.gl.setPadding({ top: 0, left: 0, right: 0, bottom: Math.max(0, gh - visH) }); }
 }
 function kakaoSync() {
   var to = new kakao.maps.LatLng(map.lat, map.lon), lv = levelFromZoom(map.zoom, map.lat);
   if (lv !== kk.map.getLevel()) kk.map.setLevel(lv, { anchor: to, animate: !reduced });
-  if (reduced) kk.map.setCenter(to); else kk.map.panTo(to);
+  if (reduced) kk.map.setCenter(to); else { kk.map.panTo(to); kk.easeUntil = Date.now() + 700; }
   map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
 }
 
@@ -1063,22 +1109,32 @@ function avatarHtml(m, selected, dx) {
   return '<div class="k-av' + (selected ? ' sel' : '') + '" style="--c:' + m.color + ';transform:translateX(' + dx + 'px)">' +
     '<div class="bubble">' + (p ? '<div class="face" style="background-image:url(' + p + ')"></div>' : '<div class="face">' + esc(initial(m)) + '</div>') +
     (st ? '<div class="st' + (st.label ? ' two' : '') + '">' + icon(st.icon) + '<div>' + (st.label ? '<small>' + esc(st.label) + '</small>' : '') + '<b>' + esc(st.value) + '</b></div></div>' : '') +
-    '</div><div class="tip"></div><div class="dot"></div></div>';
+    '</div><div class="tip"></div><div class="dot"><i class="beam"></i></div></div>';
 }
 function kakaoOverlays() {
   var c = circle(), seen = {};
   // people
   c.members.forEach(function (m) {
-    var sel = m.id === ui.selected, html = avatarHtml(m, sel, spread(c, m)), o = kk.avatars[m.id];
+    var sel = m.id === ui.selected, o = kk.avatars[m.id], stx = pinStatus(m), ph = photoOf(m);
+    var key = [sel, spread(c, m), stx ? stx.icon + stx.value : '', ph ? ph.length + ph.slice(-24) : initial(m), m.color, m.sharing].join('|');
+    if (o && o.node) { var bm = o.node.querySelector('.beam'), dh = disp[m.id]; if (bm) { var on = m.mode !== 'stay' && dh && dh.shd != null; bm.style.opacity = on ? 1 : 0; if (on) bm.style.transform = 'rotate(' + dh.shd + 'deg)'; } }
+    if (o && o.key === key) { var dq = dispPos(m); if (o.at[0] !== dq[0] || o.at[1] !== dq[1]) { o.at = dq; o.ov.setPosition(new kakao.maps.LatLng(dq[0], dq[1])); } seen[m.id] = 1; return; }
+    var html = avatarHtml(m, sel, spread(c, m));
+    if (o && o.node) {
+      var tmp = document.createElement('div'); tmp.innerHTML = html; var nn = tmp.firstChild;
+      o.node.className = nn.className; o.node.setAttribute('style', nn.getAttribute('style')); o.node.innerHTML = nn.innerHTML;
+      o.html = html; o.key = key; if (o.ov.setZIndex) o.ov.setZIndex(sel ? 30 : 20);
+    }
     seen[m.id] = 1;
     if (!o || o.html !== html) {
       if (o) o.ov.setMap(null);
       var el = document.createElement('div'); el.innerHTML = html; var node = el.firstChild;
       node.addEventListener('click', function (e) { e.stopPropagation(); selectMember(m.id); });
-      o = kk.avatars[m.id] = { html: html, ov: new kakao.maps.CustomOverlay({ content: node, xAnchor: 0.5, yAnchor: 1, zIndex: sel ? 30 : 20, clickable: true }), at: null };
+      o = kk.avatars[m.id] = { html: html, key: key, node: node, ov: new kakao.maps.CustomOverlay({ content: node, xAnchor: 0.5, yAnchor: 1, zIndex: sel ? 30 : 20, clickable: true }), at: null };
       o.ov.setMap(kk.map);
     }
-    if (!o.at || o.at[0] !== m.shownLat || o.at[1] !== m.shownLon) { o.at = [m.shownLat, m.shownLon]; o.ov.setPosition(new kakao.maps.LatLng(m.shownLat, m.shownLon)); }
+    var dp = dispPos(m);
+    if (!o.at || o.at[0] !== dp[0] || o.at[1] !== dp[1]) { o.at = dp; o.ov.setPosition(new kakao.maps.LatLng(dp[0], dp[1])); }
   });
   Object.keys(kk.avatars).forEach(function (id) { if (!seen[id]) { kk.avatars[id].ov.setMap(null); delete kk.avatars[id]; } });
   // place markers
@@ -1295,7 +1351,7 @@ function applySheet() { animateSheetTo(ui.sheet); }
 function selectMember(id) {
   ui.selected = id; map.follow = id; map.followAt = null; ui.sheetTab = 'people';
   if (ui.sheet === 0) animateSheetTo(1);
-  var m = memberById(circle(), id); if (m) { map.lat = m.shownLat; map.lon = m.shownLon; if (map.zoom < 14) map.zoom = 15; }
+  var m = memberById(circle(), id); if (m) { var dp0 = dispPos(m); map.lat = dp0[0]; map.lon = dp0[1]; if (map.zoom < 14) map.zoom = 16; }
   renderSheet(); map.dirty = true;
 }
 
@@ -1351,7 +1407,8 @@ function renderSheet() {
         (here.length ? '<div class="sub" style="color:var(--accent);font-weight:600">' + esc(T('hereNow', { who: here.join(', ') })) + '</div>' : '') + '</div></button>';
     });
   }
-  var y = body.scrollTop; body.innerHTML = h; body.scrollTop = y;
+  if (body.__h === h) return;
+  var y = body.scrollTop; body.innerHTML = h; body.__h = h; body.scrollTop = y;
 }
 function memberDetailHtml(c, m) {
   var t = now(), h = '<button class="btn sm text" data-act="deselect" style="padding-left:2px">' + icon('back', 'sm') + esc(T('allPeople')) + '</button>';
@@ -1685,7 +1742,7 @@ document.addEventListener('click', function (e) {
     case 'navigate': { var m2 = memberById(c, id); if (m2) N.openMap(m2.shownLat, m2.shownLon, dispName(m2)); break; }
     case 'invite': closeCircleMenu(); openInvite(); break;
     case 'add-place': startAddPlace(); break;
-    case 'add-here': { stopAddPlace(); var ll = toLatLon(map.W / 2, map.H / 2); openPlaceForm(null, ll.lat, ll.lon); break; }
+    case 'add-here': { stopAddPlace(); var ll = { lat: map.lat, lon: map.lon }; openPlaceForm(null, ll.lat, ll.lon); break; }
     case 'add-here-me': { stopAddPlace(); var o = S.gps || S.origin; openPlaceForm(null, o.lat, o.lon); break; }
     case 'add-cancel': stopAddPlace(); animateSheetTo(1); break;
     case 'edit-place': { var p = placeById(c, id); if (p) openPlaceForm(p); break; }

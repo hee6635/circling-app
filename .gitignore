@@ -10,3 +10,5 @@ keystore*.txt
 app/src/main/assets/fonts/*.woff2
 app/src/main/assets/vendor/
 app/src/main/assets/_preview.html
+
+app/src/main/assets/_ref/
