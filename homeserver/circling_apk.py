@@ -8,18 +8,15 @@ downloads circling.apk, checks its SHA-256, and puts it in Home Assistant's www 
     www/circling/circling.json   {versionCode, versionName, sha256, size}   (written last)
 
 Home Assistant serves that folder at http://<home server>/local/circling/, where the app checks for updates.
-The repository is private, so the GitHub API needs a read-only token (see apps.yaml below).
+The repository is public, so no login or token is needed.
 
 apps.yaml:
     circling_apk:
       module: circling_apk
       class: CirclingApk
       repo: hee6635/circling-app
-      token: !secret circling_github_token     # fine-grained token: this repo only, Contents: Read-only
       # www_dir: /homeassistant/www            # optional; found automatically
-
-secrets.yaml (AppDaemon's):
-    circling_github_token: github_pat_...
+      # token: !secret circling_github_token   # only if the repository is made private again
 """
 import hashlib
 import json
