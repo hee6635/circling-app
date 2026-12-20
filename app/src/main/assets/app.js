@@ -194,7 +194,7 @@ var KEY = 'circling.v1';
 var S = null;
 function defaults() {
   return {
-    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '', kakaoKey: '',
+    v: 1, nextId: 1, active: 0, circles: [], meName: '', lang: 'auto', units: 'auto', theme: 'auto', retention: 7, tileUrl: DEFAULT_TILE, mapStyle: 'liberty', map3d: false, maptilerKey: '', overtureRelease: '', kakaoKey: '', mePhoto: '',
     sharing: true, driveDetect: true, notif: { arrive: true, leave: true, battery: true, chat: true, speed: false, brake: false }, speedLimit: null,
     origin: null, originFallback: true, seeded: false, gps: null, phoneBattery: -1, phoneCharging: false, myTrip: null, addr: {}, lastTick: now(), lastPrune: 0
   };
@@ -207,6 +207,28 @@ function memberById(c, id) { for (var i = 0; i < c.members.length; i++) if (c.me
 function placeById(c, id) { for (var i = 0; i < c.places.length; i++) if (c.places[i].id === id) return c.places[i]; return null; }
 function me(c) { for (var i = 0; i < c.members.length; i++) if (c.members[i].isMe) return c.members[i]; return null; }
 function dispName(m) { return m.isMe ? (S.meName || T('me')) : m.name; }
+function photoOf(m) { return m.isMe ? S.mePhoto : m.photo; }
+var photoImgs = {};
+/** Decoded photo for the canvas map; null until it has loaded. */
+function photoImg(m) {
+  var src = photoOf(m); if (!src) return null;
+  var im = photoImgs[src];
+  if (!im) { im = photoImgs[src] = new Image(); im.onload = function () { map.dirty = true; }; im.src = src; }
+  return im.complete && im.naturalWidth ? im : null;
+}
+/** Square crop from the middle of the picture, 192 px, JPEG: small enough to keep in the phone and send later. */
+function pickPhoto(file) {
+  if (!file) return;
+  var url = URL.createObjectURL(file), im = new Image();
+  im.onload = function () {
+    var s = Math.min(im.naturalWidth, im.naturalHeight), cv = document.createElement('canvas'); cv.width = cv.height = 192;
+    cv.getContext('2d').drawImage(im, (im.naturalWidth - s) / 2, (im.naturalHeight - s) / 2, s, s, 0, 0, 192, 192);
+    URL.revokeObjectURL(url);
+    S.mePhoto = cv.toDataURL('image/jpeg', 0.85); save(); closeModal(); renderAll(); map.dirty = true; toast(T('photoSaved'));
+  };
+  im.onerror = function () { URL.revokeObjectURL(url); toast(T('photoFail')); };
+  im.src = url;
+}
 function initial(m) { var n = dispName(m); return n ? n.charAt(0).toUpperCase() : '?'; }
 
 function newMember(isMe, color, lat, lon, t) {
@@ -751,8 +773,10 @@ function drawAvatar(x, y, m, selected) {
   ctx.beginPath(); ctx.arc(x, y, r + 3.5, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.shadowColor = 'rgba(0,0,0,.22)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 2; ctx.fill();
   ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
   ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fillStyle = m.color; ctx.fill();
-  ctx.fillStyle = '#fff'; ctx.font = '700 ' + Math.round(r * 0.9) + 'px Pretendard, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText(initial(m), x, y + 1);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  var pic = photoImg(m);
+  if (pic) { ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.clip(); ctx.drawImage(pic, x - r, y - r, r * 2, r * 2); ctx.restore(); }
+  else { ctx.fillStyle = '#fff'; ctx.font = '700 ' + Math.round(r * 0.9) + 'px Pretendard, sans-serif'; ctx.fillText(initial(m), x, y + 1); }
   var name = dispName(m); ctx.font = '700 11.5px Pretendard, sans-serif';
   var tw = ctx.measureText(name).width + 14, ty = y + r + 6;
   roundRect(x - tw / 2, ty, tw, 19, 9.5); ctx.fillStyle = isDark ? '#22302B' : '#fff'; ctx.shadowColor = 'rgba(0,0,0,.15)'; ctx.shadowBlur = 4; ctx.fill(); ctx.shadowBlur = 0;
@@ -847,12 +871,22 @@ function openLayers() {
 // ------------------------------------------------------------------ Kakao Map (in Korea, when online)
 // Inside Korea the map is Kakao's (every building, Korean detail, Skyview). Abroad, offline, or without
 // a key it is MapLibre. map.lat/lon/zoom stay the one camera (in MapLibre zoom units) for both.
-var KOREA = { s: 33.0, n: 38.9, w: 124.5, e: 131.9 };
+// South Korea's land and sea (Jeju, Ulleungdo, Dokdo, the western islands) as a rough outline: the
+// plain 33-38.9 N / 124.5-131.9 E box also took in Tsushima, Fukuoka and Kitakyushu, where Kakao has no map.
+var KOREA = [[124.5, 38.9], [131.9, 38.9], [131.9, 36.8], [129.6, 35.0], [129.0, 34.65], [127.5, 33.9], [127.0, 33.0],
+  [126.0, 33.0], [125.0, 33.8], [124.5, 34.0]];
 var kk = { map: null, loading: false, ready: false, failedAt: 0, avatars: {}, places: [], circles: [], trail: null, placeSig: '', circleSig: '', trailSig: '', lastCheck: 0 };
 map.engine = 'gl';
 map.forceGl = false;   // set by screens that must use MapLibre (e.g. a future flight view)
 function kakaoKey() { return (S.kakaoKey || (window.CIRCLING_CONFIG && CIRCLING_CONFIG.KAKAO_JS_KEY) || '').trim(); }
-function inKorea(lat, lon) { return lat >= KOREA.s && lat <= KOREA.n && lon >= KOREA.w && lon <= KOREA.e; }
+function inKorea(lat, lon) {
+  var inside = false;
+  for (var i = 0, j = KOREA.length - 1; i < KOREA.length; j = i++) {
+    var xi = KOREA[i][0], yi = KOREA[i][1], xj = KOREA[j][0], yj = KOREA[j][1];
+    if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
 /** Kakao level (1 = closest … 14) ↔ MapLibre zoom: both described by meters per screen pixel. */
 function levelFromZoom(z, lat) { var mpp = 78271.51696 * Math.cos(rad(lat)) / Math.pow(2, z); return clamp(Math.round(3 + Math.log2(mpp)), 1, 14); }
 function zoomFromLevel(l, lat) { return Math.log2(78271.51696 * Math.cos(rad(lat)) / Math.pow(2, l - 3)); }
@@ -926,7 +960,7 @@ function kakaoSync() {
 function avatarHtml(m, selected, dx) {
   var kmh = m.isMe ? myKmh() : m.speed * 3.6, spd = units() === 'mi' ? Math.round(kmh / 1.609) : Math.round(kmh);
   return '<div class="k-av' + (selected ? ' sel' : '') + '" style="--c:' + m.color + ';transform:translateX(' + dx + 'px)">' +
-    '<div class="face">' + esc(initial(m)) + '</div><div class="nm">' + esc(dispName(m)) + '</div>' +
+    (photoOf(m) ? '<div class="face" style="background-image:url(' + photoOf(m) + ')"></div>' : '<div class="face">' + esc(initial(m)) + '</div>') + '<div class="nm">' + esc(dispName(m)) + '</div>' +
     (m.mode === 'drive' ? '<div class="spd">' + spd + '</div>' : '') + (!m.sharing ? '<div class="paused">Ⅱ</div>' : '') + '</div>';
 }
 function kakaoOverlays() {
@@ -1064,6 +1098,8 @@ function statusText(c, m) {
 }
 function avHtml(m, cls) {
   var drv = m.mode === 'drive' ? '<span class="drv">' + icon('car') + '</span>' : '';
+  var p = photoOf(m);
+  if (p) return '<div class="av photo ' + (cls || '') + '" style="background:' + m.color + ' url(' + p + ') center/cover">' + drv + '</div>';
   return '<div class="av ' + (cls || '') + '" style="background:' + m.color + '">' + esc(initial(m)) + drv + '</div>';
 }
 function renderSheet() {
@@ -1221,7 +1257,7 @@ function pageBody(p) {
     }
     case 'settings': {
       var mine = me(c);
-      h += '<div class="menu"><button class="menu-item profile" data-act="edit-name">' + (mine ? avHtml(mine) : '') + '<div class="grow"><div class="name">' + esc(S.meName || T('me')) + '</div><div class="sub">' +
+      h += '<div class="menu"><button class="menu-item profile" data-act="edit-profile">' + (mine ? avHtml(mine) : '') + '<div class="grow"><div class="name">' + esc(S.meName || T('me')) + '</div><div class="sub">' +
         esc(T('membersN', { c: c.name, n: c.members.length })) + '</div></div><span class="chev">' + icon('chev') + '</span></button></div>';
       h += '<div class="section-title">' + esc(T('secCircle')) + '</div><div class="menu">' + menuItem('userplus', T('inviteFamily'), 'invite') + menuItem('pencil', T('renameCircle'), 'rename-circle') + menuItem('pin', T('managePlaces'), 'manage-places') + '</div>';
       h += '<div class="section-title">' + esc(T('secMine')) + '</div><div class="menu">' +
@@ -1444,6 +1480,17 @@ document.addEventListener('click', function (e) {
     case 'save-rename': { var rn = ($('tm-text').value || '').trim(); if (rn) c.name = rn; closeModal(); renderAll(); save(); break; }
     case 'leave-circle': closeCircleMenu(); if (confirm(T('leaveConfirm', { c: c.name }))) { S.circles.splice(S.active, 1); S.active = 0; renderAll(); fitAll(); save(); } break;
     case 'manage-places': goTab('location'); ui.sheetTab = 'places'; ui.selected = null; animateSheetTo(1); renderSheet(); break;
+    case 'edit-profile': {
+      var mm = me(circle());
+      openModal('<div class="profile-pick">' + (mm ? avHtml(mm, 'lg') : '') + '<h2>' + esc(S.meName || T('me')) + '</h2></div>' +
+        '<button class="btn wide" data-act="edit-name">' + esc(T('changeName')) + '</button>' +
+        '<button class="btn wide" data-act="pick-photo" style="margin-top:8px">' + esc(T(S.mePhoto ? 'changePhoto' : 'addPhoto')) + '</button>' +
+        (S.mePhoto ? '<button class="btn wide text danger" data-act="del-photo" style="margin-top:8px">' + esc(T('removePhoto')) + '</button>' : '') +
+        '<button class="btn wide text" data-act="close-modal" style="margin-top:4px">' + esc(T('close')) + '</button>');
+      break;
+    }
+    case 'pick-photo': { var fi = $('photo-input'); fi.value = ''; fi.click(); break; }
+    case 'del-photo': S.mePhoto = ''; save(); closeModal(); renderAll(); map.dirty = true; break;
     case 'edit-name': textModal(T('myName'), T('name'), S.meName, 'save-name'); break;
     case 'save-name': { var nn = ($('tm-text').value || '').trim(); S.meName = nn; closeModal(); save(); renderAll(); break; }
     case 'back': closePage(); break;
@@ -1552,6 +1599,7 @@ Object.keys(d0.notif).forEach(function (k) { if (S.notif[k] === undefined) S.not
 S.gps = null; S.myTrip = null;
 resolveLang(); applyTheme(); applyStatic();
 try { window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function (e) { if (!hasNative) { sys.dark = e.matches; applyTheme(); } }); } catch (e) { }
+$('photo-input').addEventListener('change', function (e) { pickPhoto(e.target.files && e.target.files[0]); });
 if (!hasNative) { online = navigator.onLine !== false; window.addEventListener('online', function () { App.onNetwork(true); }); window.addEventListener('offline', function () { App.onNetwork(false); }); }
 if (S.seeded && S.origin) { map.lat = S.origin.lat; map.lon = S.origin.lon; map.zoom = 13.5; }
 else { var fs = fallbackSpot(); map.lat = fs.lat; map.lon = fs.lon; }

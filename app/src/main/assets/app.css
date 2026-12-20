@@ -59,7 +59,8 @@ input, select, textarea { font: inherit; letter-spacing: inherit; color: inherit
 .k-av .face { position: absolute; inset: 3.5px; border-radius: 50%; background: var(--c); color: #fff; display: flex; align-items: center; justify-content: center;
   font: 700 17px Pretendard, sans-serif; }
 .k-av.sel .face { font-size: 19px; }
-.k-av .nm { position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: #fff; color: #17212B;
+.k-av .face[style] { background-size: cover; background-position: center; }
+.k-av .nm { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); white-space: nowrap; background: #fff; color: #17212B;
   font: 700 11.5px/19px Pretendard, sans-serif; padding: 0 7px; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,.15); }
 .k-av .spd, .k-av .paused { position: absolute; top: -6px; width: 20px; height: 20px; border-radius: 50%; color: #fff; font: 700 9px/20px sans-serif; text-align: center; }
 .k-av .spd { right: -8px; background: #17212B; }
@@ -132,6 +133,8 @@ button.row:active { transform: scale(.99); background: var(--press); }
   font-weight: 700; font-size: 18px; flex: none; position: relative; }
 .av.sm { width: 36px; height: 36px; font-size: 15px; border-radius: 18px; }
 .av.lg { width: 64px; height: 64px; font-size: 26px; border-radius: 32px; }
+.profile-pick { display: flex; flex-direction: column; align-items: center; gap: 4px; margin-bottom: 14px; }
+.profile-pick h2 { margin: 8px 0 0; }
 .av.soft { background: var(--accent-soft); color: var(--accent); }
 .av .drv { position: absolute; right: -3px; bottom: -3px; background: var(--ink); color: var(--card); border-radius: 9px; width: 20px; height: 20px;
   display: flex; align-items: center; justify-content: center; border: 2px solid var(--card); }

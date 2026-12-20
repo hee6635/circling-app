@@ -32,6 +32,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -50,6 +51,8 @@ public class MainActivity extends Activity {
     private static final String CH_GENERAL = "general";
     private static final int REQ_LOC = 1;
     private static final int REQ_NOTIF = 2;
+    private static final int REQ_FILE = 3;
+    private ValueCallback<Uri[]> fileCallback;
     /** The page is served from this https origin (mapped to the APK's assets) so the map engine's workers and fetches run in a normal secure origin. */
     static final String APP_HOST = "appassets.androidplatform.net";
     static final String APP_URL = "https://" + APP_HOST + "/assets/index.html";
@@ -96,7 +99,24 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(true);
         s.setMediaPlaybackRequiresUserGesture(true);
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            // Profile photo: the system picker (no storage permission needed)
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = cb;
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+                pick.addCategory(Intent.CATEGORY_OPENABLE);
+                pick.setType("image/*");
+                try {
+                    startActivityForResult(Intent.createChooser(pick, null), REQ_FILE);
+                } catch (ActivityNotFoundException e) {
+                    fileCallback = null;
+                    return false;
+                }
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
@@ -180,6 +200,14 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("(window.App&&App.back)?App.back():false", value -> {
             if (!"true".equals(value)) moveTaskToBack(true);
         });
+    }
+
+    @Override
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != REQ_FILE || fileCallback == null) return;
+        fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+        fileCallback = null;
     }
 
     @Override
