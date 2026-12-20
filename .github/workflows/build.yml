@@ -23,8 +23,9 @@ jobs:
       - name: Download Pretendard font (SIL OFL 1.1)
         run: |
           mkdir -p app/src/main/assets/fonts
-          curl -fsSL -o app/src/main/assets/fonts/PretendardVariable.woff2 \
-            https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/woff2/PretendardVariable.woff2
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/PretendardVariable.woff2 \
+            https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/woff2/PretendardVariable.woff2 \
+            || echo "::warning::Pretendard download failed - the app falls back to the system font"
 
       - name: Signing key
         env:
