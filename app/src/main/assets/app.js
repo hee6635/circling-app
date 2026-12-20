@@ -283,7 +283,8 @@ function saveCrop() {
   crop = null;
   S.mePhoto = out.toDataURL('image/jpeg', 0.88); save(); closeModal(); renderAll(); map.dirty = true;
   kk.placeSig = ''; toast(T('photoSaved'));
-}function initial(m) { var n = dispName(m); return n ? n.charAt(0).toUpperCase() : '?'; }
+}
+function initial(m) { var n = dispName(m); return n ? n.charAt(0).toUpperCase() : '?'; }
 
 function newMember(isMe, color, lat, lon, t) {
   return { id: nid(), name: '', isMe: !!isMe, color: color, lat: lat, lon: lon, shownLat: lat, shownLon: lon, battery: -1, charging: false, sharing: true,
@@ -880,7 +881,8 @@ function drawAvatar(x, y, m, selected) {
   if (selected) { ctx.beginPath(); ctx.arc(x, cy, R + 1.5, 0, Math.PI * 2); ctx.lineWidth = 2.5; ctx.strokeStyle = accentRgb(1); ctx.stroke(); }
   var st = pinStatus(m); if (st) drawStatus(x + R * 0.55, cy - R - 10, st);
   return [x, cy];
-}function drawTrail(m) {
+}
+function drawTrail(m) {
   if (!m.history || m.history.length < 2) return;
   ctx.beginPath();
   m.history.forEach(function (h, i) { var s = toScreen(h[1], h[2]); if (i) ctx.lineTo(s[0], s[1]); else ctx.moveTo(s[0], s[1]); });
@@ -1054,6 +1056,64 @@ function avatarHtml(m, selected, dx) {
     '<div class="bubble">' + (p ? '<div class="face" style="background-image:url(' + p + ')"></div>' : '<div class="face">' + esc(initial(m)) + '</div>') +
     (st ? '<div class="st' + (st.label ? ' two' : '') + '">' + icon(st.icon) + '<div>' + (st.label ? '<small>' + esc(st.label) + '</small>' : '') + '<b>' + esc(st.value) + '</b></div></div>' : '') +
     '</div><div class="tip"></div><div class="dot"></div></div>';
+}
+function kakaoOverlays() {
+  var c = circle(), seen = {};
+  // people
+  c.members.forEach(function (m) {
+    var sel = m.id === ui.selected, html = avatarHtml(m, sel, spread(c, m)), o = kk.avatars[m.id];
+    seen[m.id] = 1;
+    if (!o || o.html !== html) {
+      if (o) o.ov.setMap(null);
+      var el = document.createElement('div'); el.innerHTML = html; var node = el.firstChild;
+      node.addEventListener('click', function (e) { e.stopPropagation(); selectMember(m.id); });
+      o = kk.avatars[m.id] = { html: html, ov: new kakao.maps.CustomOverlay({ content: node, xAnchor: 0.5, yAnchor: 1, zIndex: sel ? 30 : 20, clickable: true }), at: null };
+      o.ov.setMap(kk.map);
+    }
+    if (!o.at || o.at[0] !== m.shownLat || o.at[1] !== m.shownLon) { o.at = [m.shownLat, m.shownLon]; o.ov.setPosition(new kakao.maps.LatLng(m.shownLat, m.shownLon)); }
+  });
+  Object.keys(kk.avatars).forEach(function (id) { if (!seen[id]) { kk.avatars[id].ov.setMap(null); delete kk.avatars[id]; } });
+  // place markers
+  var occ = function (p) { return c.members.some(function (m) { return m.atPlace === p.id; }); };
+  var list = c.places.filter(function (p) { return !(map.draft && map.draft.id === p.id); }).map(function (p) { return { id: p.id, lat: p.lat, lon: p.lon, name: p.name, kind: p.kind, hide: occ(p) }; });
+  if (map.draft) list.push({ id: 'draft', lat: map.draft.lat, lon: map.draft.lon, name: map.draft.name || T('newPlace'), kind: map.draft.kind, hide: false });
+  var ps = JSON.stringify(list);
+  if (ps !== kk.placeSig) {
+    kk.placeSig = ps; kk.places.forEach(function (o) { o.setMap(null); }); kk.places = [];
+    list.forEach(function (p) {
+      if (p.hide) return;
+      var el = document.createElement('div'); el.className = 'k-place' + (p.id === 'draft' ? ' draft' : '');
+      el.innerHTML = '<div class="ic">' + kindOf(p.kind)[2] + '</div><div class="nm">' + esc(p.name) + '</div>';
+      if (p.id !== 'draft') el.addEventListener('click', function (e) { e.stopPropagation(); var pl = placeById(circle(), p.id); if (pl) openPlaceForm(pl); });
+      var ov = new kakao.maps.CustomOverlay({ content: el, position: new kakao.maps.LatLng(p.lat, p.lon), xAnchor: 0.5, yAnchor: 0.22, zIndex: 10, clickable: true });
+      ov.setMap(kk.map); kk.places.push(ov);
+    });
+  }
+  // place radius + my GPS accuracy (sage green: places 10 %/70 %, GPS 8 %/25 %)
+  var g = S.gps, mine = me(c), acc = isDark ? '#3BB58F' : '#1F8A6B';
+  var rings = list.map(function (p) { var pl = p.id === 'draft' ? map.draft : placeById(c, p.id); return [p.lat, p.lon, Math.max(pl.radius, R.MIN_MATCH_RADIUS), p.id === 'draft' ? 'draft' : 'place']; });
+  if (mine && g && g.acc > 15) rings.push([mine.lat, mine.lon, g.acc, 'gps']);
+  var cs = JSON.stringify(rings);
+  if (cs !== kk.circleSig) {
+    kk.circleSig = cs; kk.circles.forEach(function (o) { o.setMap(null); }); kk.circles = [];
+    rings.forEach(function (r) {
+      var gps = r[3] === 'gps', draft = r[3] === 'draft';
+      var ci = new kakao.maps.Circle({ center: new kakao.maps.LatLng(r[0], r[1]), radius: r[2], strokeWeight: draft ? 2.5 : gps ? 1 : 1.5, strokeColor: acc,
+        strokeOpacity: gps ? 0.25 : 0.7, strokeStyle: 'solid', fillColor: acc, fillOpacity: gps ? 0.08 : draft ? 0.2 : 0.1, zIndex: 1 });
+      ci.setMap(kk.map); kk.circles.push(ci);
+    });
+  }
+  // trail of the selected person
+  var sel = ui.selected && memberById(c, ui.selected);
+  var ts = sel && map.trail ? sel.id + ':' + sel.history.length + ':' + sel.shownLat + ',' + sel.shownLon : '';
+  if (ts !== kk.trailSig) {
+    kk.trailSig = ts; if (kk.trail) { kk.trail.setMap(null); kk.trail = null; }
+    if (ts && sel.history.length > 1) {
+      var path = sel.history.map(function (h) { return new kakao.maps.LatLng(h[1], h[2]); }).concat([new kakao.maps.LatLng(sel.shownLat, sel.shownLon)]);
+      kk.trail = new kakao.maps.Polyline({ path: path, strokeWeight: 4, strokeColor: sel.color, strokeOpacity: 0.75, strokeStyle: 'solid', zIndex: 5 });
+      kk.trail.setMap(kk.map);
+    }
+  }
 }
 // ------------------------------------------------------------------ bottom sheet: follows the finger, settles with a spring
 var ui = { tab: 'location', sheetTab: 'people', selected: null, pages: [], sheet: 1, adding: false, modal: null, inboxSeg: 'chat', tripFilter: 0 };
