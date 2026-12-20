@@ -4,4 +4,7 @@
     <string name="ch_places">도착·출발 알림</string>
     <string name="ch_general">일반 알림</string>
     <string name="share_title">공유하기</string>
+    <string name="ch_tracking">위치 공유</string>
+    <string name="tracking_title">위치 공유 중</string>
+    <string name="tracking_text">앱이 꺼져 있어도 이동 기록을 남겨요</string>
 </resources>

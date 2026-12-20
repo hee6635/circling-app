@@ -97,6 +97,10 @@ var hasNative = typeof window.Android !== 'undefined';
 function call(fn) { try { return fn(); } catch (e) { return null; } }
 var N = {
   notify: function (t, x, place) { if (hasNative) call(function () { Android.notify(t, x, !!place); }); },
+  bgDrain: function () { var s = hasNative && call(function () { return Android.bgDrain(); }); try { return s ? JSON.parse(s) : []; } catch (e) { return []; } },
+  bgState: function () { var s = hasNative && call(function () { return Android.bgState(); }); try { return s ? JSON.parse(s) : null; } catch (e) { return null; } },
+  bgSet: function (on) { if (hasNative) call(function () { Android.bgSet(!!on); }); },
+  bgAskAlways: function () { if (hasNative) call(function () { Android.bgAskAlways(); }); },
   haptic: function (name) {
     if (hasNative) call(function () { Android.haptic(name); });
     else if (navigator.vibrate) navigator.vibrate(name === 'error' ? [25, 40, 25, 40, 35] : name === 'success' ? [16, 48, 24] : name === 'longpress' ? 22 : 12);
@@ -456,6 +460,38 @@ function histMoves(c, m) {
     return r;
   });
 }
+/** Folds in the positions the phone recorded while the app was closed ([timeMs, lat, lon, acc, speed]). */
+function importBg() {
+  var fx = N.bgDrain(); if (!fx.length) return 0;
+  fx.sort(function (a, b) { return a[0] - b[0]; });
+  var added = 0;
+  S.circles.forEach(function (c) {
+    var m = me(c); if (!m || !m.sharing) return;
+    var H = m.history, last = H[H.length - 1], p = null, jumps = 0;
+    fx.forEach(function (f) {
+      var t = f[0] / 1000, acc = f[3] > 0 ? f[3] : 50, spd = f[4];
+      if (last && t <= last[0]) return;
+      if (acc > 100) return;
+      if (p) {
+        var d = dist(p.lat, p.lon, f[1], f[2]), dt = Math.max(1, t - p.t), noise = acc + Math.min(p.acc, 100) * 0.5;
+        if (acc > 40 && acc > p.acc * 2 && dt < 120 && !(spd > 3)) return;                    // much worse than the fix just before
+        if (d < noise * 0.9 && !(spd > 1.5)) return;                                         // inside the uncertainty
+        if (!(spd >= 0) && dt < 600 && (d - noise) / dt > 70 && ++jumps < 3) return;          // impossible jump
+        jumps = 0;
+      }
+      p = { t: t, lat: f[1], lon: f[2], acc: acc };
+      var kmh = spd >= 0 ? spd * 3.6 : 0;
+      if (last && t - last[0] < 20 && dist(last[1], last[2], f[1], f[2]) < 150) return;       // keep a crumb every 20 s or so
+      last = [Math.round(t), f[1], f[2], Math.round(kmh)];
+      H.push(last); added++;
+    });
+    if (H.length > 5000) H.splice(0, H.length - 5000);
+    despike(H);
+  });
+  if (added) { save(); map.dirty = true; var cp = currentPage(); if (cp && cp.name === 'trips') renderPage(); }
+  return added;
+}
+function syncBg() { N.bgSet(S.sharing && S.bgTrack !== false); }
 function moveAt(c, m, t) { var l = histMoves(c, m); for (var i = 0; i < l.length; i++) if (l[i].start === t) return l[i]; return null; }
 window.App = window.App || {};
 App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
@@ -491,7 +527,8 @@ App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
 App.onBattery = function (pct, charging) { S.phoneBattery = pct; S.phoneCharging = !!charging; };
 App.onPermission = function (ok) { permissionOk = !!ok; updateChips(); };
 App.onProviderOff = function () { updateChips(); };
-App.onResume = function () { tick(); upd.check(false); };
+App.onResume = function () { importBg(); tick(); upd.check(false); var cp = currentPage(); if (cp && cp.name === 'loc') renderPage(); };
+App.onBgState = function () { var cp = currentPage(); if (cp && cp.name === 'loc') renderPage(); };
 App.onPause = function () { save(); };
 App.onNetwork = function (on) {
   var was = online; online = !!on;
@@ -1831,10 +1868,18 @@ function pageBody(p) {
       h += '<div class="muted" style="padding:4px 6px">' + esc(T('phoneSosHint')) + '</div>';
       break;
     }
-    case 'loc':
+    case 'loc': {
+      var bs = N.bgState(), bon = S.bgTrack !== false;
+      if (bs) {
+        h += '<div class="card">' + toggleRow(T('bgTrack'), S.sharing ? T('bgTrackSub') : T('bgSharingOff'), 'data-set="bgTrack"', bon);
+        if (bon && S.sharing) h += bs.always ? '<div class="muted" style="padding:8px 2px 0">' + esc(T('bgAlwaysOk')) + '</div>'
+          : '<div class="muted" style="padding:8px 2px">' + esc(T('bgAlwaysHint')) + '</div><button class="btn sm" data-act="bg-always">' + esc(T('bgAlwaysBtn')) + '</button>';
+        h += '</div>';
+      }
       h += '<div class="card">' + toggleRow(T('driveDetect'), T('driveDetectSub', { s: fmtSpeed(R.DRIVE_KMH) }), 'data-set="driveDetect"', S.driveDetect) + '</div>';
       h += '<div class="btn-row"><button class="btn" data-act="perm">' + esc(T('permBtn')) + '</button><button class="btn" data-act="app-settings">' + esc(T('appSettingsBtn')) + '</button></div>';
       break;
+    }
     case 'notif':
       h += '<div class="card">' + toggleRow(T('notifArrive'), '', 'data-notif="arrive"', S.notif.arrive) + toggleRow(T('notifLeave'), '', 'data-notif="leave"', S.notif.leave) +
         toggleRow(T('notifBattery'), '', 'data-notif="battery"', S.notif.battery) + toggleRow(T('notifChat'), '', 'data-notif="chat"', S.notif.chat) +
@@ -2078,6 +2123,7 @@ document.addEventListener('click', function (e) {
     case 'trip-filter': ui.tripFilter = id || 0; renderPage(); break;
     case 'inbox-seg': ui.inboxSeg = a.getAttribute('data-v'); lastPageKey = 'inbox-seg'; renderPage(); break;
     case 'checkin': checkIn(); break;
+    case 'bg-always': N.bgAskAlways(); break;
     case 'send-chat': sendChat(); break;
     case 'clear-alerts': c.events = []; c.unread = 0; updateBadges(); renderPage(); save(); break;
     case 'perm': N.requestLocation(); break;
@@ -2119,6 +2165,7 @@ document.addEventListener('change', function (e) {
     var k = t.getAttribute('data-set'); S[k] = t.checked;
     if (k === 'driveDetect' && !t.checked && S.myTrip) endMyTrip(now());
     if (k === 'nativeMap') checkEngine();
+    if (k === 'sharing' || k === 'bgTrack') { syncBg(); var cpg = currentPage(); if (cpg && cpg.name === 'loc') renderPage(); }
     syncMe(now()); save(); updateChips(); renderSheet(); map.dirty = true;
   }
   if (t.getAttribute('data-notif')) { S.notif[t.getAttribute('data-notif')] = t.checked; save(); if (t.getAttribute('data-notif') === 'speed') renderPage(); }
@@ -2240,6 +2287,10 @@ else { var fs = fallbackSpot(); map.lat = fs.lat; map.lon = fs.lon; }
 window.addEventListener('resize', function () { resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); });
 document.addEventListener('visibilitychange', function () { if (document.hidden) save(); else tick(); });
 if (S.seeded) S.circles.forEach(function (c) { var mm = me(c); if (mm && mm.history) despike(mm.history); });
+if (S.seeded) importBg();
+if (S.bgTrack == null) S.bgTrack = true;
+syncBg();
+if (hasNative && !S.bgIntro && N.bgState()) { S.bgIntro = true; save(); setTimeout(function () { toast(T('bgIntro')); }, 2500); }
 resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); initMap(); renderAll();
 requestAnimationFrame(loop);
 setTimeout(function () { upd.check(true); }, 4000);

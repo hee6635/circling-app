@@ -4,4 +4,7 @@
     <string name="ch_places">到着・出発のお知らせ</string>
     <string name="ch_general">一般のお知らせ</string>
     <string name="share_title">共有</string>
+    <string name="ch_tracking">位置情報の共有</string>
+    <string name="tracking_title">位置情報を共有中</string>
+    <string name="tracking_text">アプリを閉じていても移動を記録します</string>
 </resources>

@@ -56,6 +56,7 @@ public class MainActivity extends Activity {
     private static final int REQ_LOC = 1;
     private static final int REQ_NOTIF = 2;
     private static final int REQ_FILE = 3;
+    private static final int REQ_BG = 4;
     private ValueCallback<Uri[]> fileCallback;
     /** The page is served from this https origin (mapped to the APK's assets) so the map engine's workers and fetches run in a normal secure origin. */
     static final String APP_HOST = "appassets.androidplatform.net";
@@ -183,6 +184,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (nmap != null) nmap.resume();
+        LocationService.appVisible = true;
+        LocationService.start(this);
         startLocation();
         js("App.onResume&&App.onResume()");
     }
@@ -191,6 +194,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (nmap != null) nmap.pause();
+        LocationService.appVisible = false;
         stopLocation();
         js("App.onPause&&App.onPause()");
     }
@@ -237,9 +241,11 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         super.onRequestPermissionsResult(code, perms, results);
+        if (code == REQ_BG) js("App.onBgState&&App.onBgState()");
         if (code == REQ_LOC) {
             js("App.onPermission&&App.onPermission(" + hasLocation() + ")");
             startLocation();
+            LocationService.start(this);
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
             }
@@ -364,6 +370,27 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ bridge
 
     private final class Bridge {
+        // ---- recording while the app is closed
+        @JavascriptInterface
+        public String bgDrain() { return LocationService.drain(MainActivity.this); }
+
+        @JavascriptInterface
+        public String bgState() {
+            return "{\"on\":" + LocationService.enabled(MainActivity.this) + ",\"loc\":" + hasLocation() + ",\"always\":" + LocationService.hasBackground(MainActivity.this) + "}";
+        }
+
+        @JavascriptInterface
+        public void bgSet(boolean on) { main.post(() -> LocationService.setEnabled(MainActivity.this, on)); }
+
+        /** "Allow all the time": Android 11+ shows the app's location permission page for it. */
+        @JavascriptInterface
+        public void bgAskAlways() {
+            main.post(() -> {
+                if (!hasLocation()) { requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, REQ_LOC); return; }
+                if (Build.VERSION.SDK_INT >= 29) requestPermissions(new String[]{Manifest.permission.ACCESS_BACKGROUND_LOCATION}, REQ_BG);
+            });
+        }
+
         // ---- updates from the home server
         @JavascriptInterface
         public String appVersion() { return BuildConfig.VERSION_NAME + "|" + BuildConfig.VERSION_CODE; }

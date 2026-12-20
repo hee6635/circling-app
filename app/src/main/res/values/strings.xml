@@ -4,4 +4,7 @@
     <string name="ch_places">Arrivals and departures</string>
     <string name="ch_general">General</string>
     <string name="share_title">Share</string>
+    <string name="ch_tracking">Location sharing</string>
+    <string name="tracking_title">Sharing your location</string>
+    <string name="tracking_text">Circling keeps your trips while the app is closed</string>
 </resources>
