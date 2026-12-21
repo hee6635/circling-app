@@ -608,7 +608,6 @@ function myDriving(kmh, accel, prev, t) {
   if (kmh >= R.DRIVE_KMH) drvCount++; else drvCount = 0;
   if (!S.myTrip && drvCount >= 2) {
     S.myTrip = { start: t, end: t, from: m0 ? whereLabel(c0, m0) : '', to: '', dist: 0, top: 0, path: [[g.lat, g.lon]], speedSent: false };
-    toast(T('driveStarted'));
   }
   var tr = S.myTrip; if (!tr) return;
   if (prev) tr.dist += dist(prev.lat, prev.lon, g.lat, g.lon);
@@ -630,7 +629,7 @@ function endMyTrip(t) {
     if (!copy.from) copy.from = T('unknownPlace');
     m.trips.push(copy); if (m.trips.length > 500) m.trips.shift();
   });
-  toast(T('tripSaved', { d: fmtDist(tr.dist) })); save();
+  save();
 }
 
 function browserGeo() {
@@ -886,7 +885,7 @@ function applyMapStyle() {
   fetch(OFM + src).then(function (r) { return r.json(); }).then(function (raw) { styleRaw[src] = raw; go(raw); })
     .catch(function () { map.styleKey = ''; setTimeout(applyMapStyle, 5000); });
 }
-function resetTiles() { map.styleKey = ''; applyMapStyle(); map.dirty = true; }
+function resetTiles() { map.styleKey = ''; applyMapStyle(); if (kn) { kn.styleKey = ''; knStyle(); } map.dirty = true; }
 
 // --- places and my GPS accuracy are drawn inside the map (so they lie flat on the ground in 3D)
 function circlePoly(lat, lon, r) {
@@ -969,6 +968,7 @@ function initMap() {
   gl.on('rotate', update3dButtons);
   gl.on('pitch', function () { map.dirty = true; });
   gl.on('move', function () {
+    if (map.engine !== 'gl') return;   // hidden under Kakao: its own resize/padding moves are not the camera
     var c = gl.getCenter(); map.lat = c.lat; map.lon = c.lng; map.zoom = gl.getZoom();
     map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
     map.dirty = false; try { drawMap(); } catch (e) { console.error(e); }   // same frame as the map, so pins don't trail behind
@@ -1128,13 +1128,19 @@ function followStep() {
   if (map.engine === 'kakao' && kk.map) kk.map.setCenter(new kakao.maps.LatLng(p[0], p[1]));
   else if (map.gl) map.gl.jumpTo({ center: [p[1], p[0]] });
 }
+function drawCredit() {
+  ctx.font = '9.5px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+  var at = credit(), tw = ctx.measureText(at).width, by = map.H - sheet.h;
+  ctx.fillStyle = isDark ? 'rgba(17,24,22,.6)' : 'rgba(255,255,255,.7)'; ctx.fillRect(4, by - 17, tw + 8, 14);
+  ctx.fillStyle = isDark ? '#94A29C' : '#667'; ctx.fillText(at, 8, by - 5);
+}
 function drawMap() {
   if (!map.W) return;
   ctx.setTransform(map.dpr, 0, 0, map.dpr, 0, 0);
   ctx.clearRect(0, 0, map.W, map.H);
   if (!S.seeded) return;
   if (map.engine === 'kakao' && kk.map) { kakaoOverlays(); return; }   // Kakao draws its own people/places
-  if (map.engine === 'kn') { knSync(); return; }                        // so does the native map
+  if (map.engine === 'kn') { knSync(); if (kn.prov === 'globe') drawCredit(); return; }   // so does the native map (MapLibre's credit is ours to show)
   updateGround();
   var c = circle();
   c.places.forEach(function (p) { if (!(map.draft && map.draft.id === p.id)) drawPlace(p, false, c.members.some(function (m) { return m.atPlace === p.id; })); });
@@ -1147,10 +1153,7 @@ function drawMap() {
     hitAvatars.push({ id: m.id, x: h[0], y: h[1] });
   });
   if (map.spot) drawSpot();
-  ctx.font = '9.5px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-  var at = credit(), tw = ctx.measureText(at).width, by = map.H - sheet.h;
-  ctx.fillStyle = isDark ? 'rgba(17,24,22,.6)' : 'rgba(255,255,255,.7)'; ctx.fillRect(4, by - 17, tw + 8, 14);
-  ctx.fillStyle = isDark ? '#94A29C' : '#667'; ctx.fillText(at, 8, by - 5);
+  drawCredit();
 }
 function loop() {
   if (map.engine === 'kn') knFrame();
@@ -1247,19 +1250,60 @@ function initKakao() {
 /** The app draws its page with a transparent background over Kakao's native map. Touches outside the page's
  *  boxes (sheet, tab bar, buttons, pins) go straight to the map, so dragging and pinching are native. */
 var kn = { avail: false, ready: false, lat: 37.5665, lon: 126.978, zoom: 15, kz: null, cx: 0, cy: 0, busyUntil: 0, moving: false, err: 0, hitSig: '', pad: -1, type: '' };
-try { kn.avail = !!(window.Android && Android.nativeMapAvailable && Android.nativeMapAvailable()); } catch (e) { }
-function wantNative() { return kn.avail && S.nativeMap !== false && online && !map.forceGl && Date.now() - kn.err > 120000 && inKorea(map.lat, map.lon); }
-function knLevel(z) { return clamp(Math.round(z - (kn.kz == null ? -1 : kn.kz)), 6, 21); }
+kn.prov = ''; kn.kakao = false; kn.globe = false; kn.styleKey = '';
+try {
+  kn.avail = !!(window.Android && Android.nativeMapAvailable && Android.nativeMapAvailable());
+  kn.kakao = kn.avail && (Android.nativeKakaoAvailable ? !!Android.nativeKakaoAvailable() : true);
+  kn.globe = kn.avail && !!(Android.nativeGlobeAvailable && Android.nativeGlobeAvailable());
+} catch (e) { }
+/** Which native map fits this spot: Kakao inside Korea, MapLibre (globe) everywhere else; '' = none. */
+function knProvFor(lat, lon) { return inKorea(lat, lon) ? (kn.kakao ? 'kakao' : '') : (kn.globe ? 'globe' : ''); }
+function wantNative() { return kn.avail && S.nativeMap !== false && online && !map.forceGl && Date.now() - kn.err > 120000 && !!knProvFor(map.lat, map.lon); }
+/** Kakao takes whole levels (offset kz from the web zoom); MapLibre takes the zoom itself. */
+function knLevel(z) { return kn.prov === 'globe' ? clamp(z, 1, 20) : clamp(Math.round(z - (kn.kz == null ? -1 : kn.kz)), 6, 21); }
 function knShow() {
+  var p = knProvFor(map.lat, map.lon) || 'kakao';
+  if (p !== kn.prov) {
+    if (kn.prov) knClear();   // the map we leave keeps nothing of ours
+    kn.prov = p; kn.kz = p === 'globe' ? 0 : null; kn.ready = false; kn.type = ''; kn.track = '';
+  }
   kn.cx = window.innerWidth / 2; kn.pad = -1; layoutKakao();
-  try { Android.nativeMapShow(map.lat, map.lon, knLevel(map.zoom)); } catch (e) { }
+  try { Android.nativeMapShow(map.lat, map.lon, knLevel(map.zoom), p); } catch (e) { }
   knType(); knMove(map.lat, map.lon, map.zoom, 0); kn.hitSig = ''; knFrame();
 }
 function knHide() {
   try { Android.nativeMapHide(); } catch (e) { }
   canvas.classList.remove('kn-hide'); kn.moving = false;
 }
-function knType() { var t = S.mapStyle === 'satellite' ? 'hybrid' : 'basic'; if (t !== kn.type) { kn.type = t; try { Android.nativeMapType(t); } catch (e) { } } }
+/** Takes our pins, circles and route off the native map in use (before handing over to the other one). */
+function knClear() {
+  if (!kn.ready) return;
+  var ops = Object.keys(kp.pins).map(function (id) { return { op: 'del', id: id }; });
+  ops.push({ op: 'circles', list: [] }, { op: 'trail', color: '', segs: [] }, { op: 'track', id: '' });
+  knOps(ops); kp = { pins: {}, circles: '', trail: '' };
+}
+function knType() {
+  if (kn.prov === 'globe') { knStyle(); return; }
+  var t = S.mapStyle === 'satellite' ? 'hybrid' : 'basic'; if (t !== kn.type) { kn.type = t; try { Android.nativeMapType(t); } catch (e) { } }
+}
+/** MapLibre Native gets the very style the web map uses (pastel colours, labels in the app's language), flat. */
+function knStyle() {
+  if (kn.prov !== 'globe' || !window.Android || !Android.nativeGlobeStyle) return;
+  var name = styleName(), key = name + '/' + (isDark ? 'd' : 'l') + '/' + LANG + '/' + (name === 'satellite' ? S.maptilerKey : '') + '/' + (name === 'custom' ? S.tileUrl : '');
+  if (key === kn.styleKey) return;
+  kn.styleKey = key;
+  function send(build) {
+    if (kn.styleKey !== key) return;
+    var was3d = map.is3d; map.is3d = false;
+    try { Android.nativeGlobeStyle(JSON.stringify(build())); } catch (e) { } finally { map.is3d = was3d; }
+  }
+  if (name === 'custom') { send(customStyle); return; }
+  var src = name === 'positron' ? 'positron' : 'liberty';
+  function go(raw) { send(function () { return name === 'satellite' ? satelliteStyle(raw) : name === 'positron' ? prepareStyle(raw, isDark) : libertyStyle(raw, isDark); }); }
+  if (styleRaw[src]) { go(styleRaw[src]); return; }
+  fetch(OFM + src).then(function (r) { return r.json(); }).then(function (raw) { styleRaw[src] = raw; go(raw); })
+    .catch(function () { if (kn.styleKey === key) kn.styleKey = ''; setTimeout(knStyle, 5000); });
+}
 function knMove(lat, lon, zoom, ms) {
   var L = knLevel(zoom);
   kn.lat = lat; kn.lon = lon; kn.zoom = L + (kn.kz == null ? -1 : kn.kz);
@@ -1313,7 +1357,7 @@ App.onNativeMoveEnd = function (lat, lon, level, mpp, cx, cy, user) {
   }
   if (user) { kn.moving = false; kn.busyUntil = 0; }
   map.dirty = true;
-  if (Date.now() - kk.lastCheck > 1500) checkEngine();   // dragged out of Korea: hand over to MapLibre
+  if (user || Date.now() - kk.lastCheck > 1500) checkEngine();   // dragged across the border: hand over to the other map at once
 };
 App.onNativePin = function (id) {
   if (map.engine !== 'kn' || id.charAt(0) !== 'm') return;
@@ -1425,9 +1469,11 @@ function checkEngine() {
   if (!kk.ready) loadKakao();
   var want = wantNative() ? 'kn' : wantKakao() ? 'kakao' : 'gl';
   if (want !== map.engine) switchEngine(want);
+  else if (want === 'kn' && knProvFor(map.lat, map.lon) !== kn.prov) { kn.moving = false; kn.busyUntil = 0; knShow(); map.dirty = true; }
 }
 function switchEngine(to) {
-  var was = map.engine; map.engine = to;
+  // the camera to hand over: resizing the other map fires its own "moved" with its old centre, which must not win
+  var was = map.engine, lat = map.lat, lon = map.lon, zoom = map.zoom; map.engine = to;
   var k = to === 'kakao', n = to === 'kn';
   $('kmap').classList.toggle('off', !k); $('gl').classList.toggle('off', k || n);
   document.documentElement.classList.toggle('kn', n);
@@ -1435,13 +1481,14 @@ function switchEngine(to) {
   if (n) knShow();
   else if (k) {
     kk.map.relayout();
-    kk.map.setLevel(levelFromZoom(map.zoom, map.lat));
-    kk.map.setCenter(new kakao.maps.LatLng(map.lat, map.lon));
+    kk.map.setLevel(levelFromZoom(zoom, lat));
+    kk.map.setCenter(new kakao.maps.LatLng(lat, lon));
     applyKakaoType();
     kk.placeSig = kk.circleSig = kk.trailSig = '';
   } else if (map.gl) {
-    map.gl.resize(); map.gl.jumpTo({ center: [map.lon, map.lat], zoom: map.zoom });
+    map.gl.resize(); map.gl.jumpTo({ center: [lon, lat], zoom: zoom });
   }
+  if (!n) { map.lat = lat; map.lon = lon; map.zoom = zoom; }
   map.cam = { lat: map.lat, lon: map.lon, zoom: map.zoom };
   update3dButtons(); map.dirty = true;
 }
@@ -1582,7 +1629,8 @@ function drawSpot() {
 }
 function openSpot(lat, lon) {
   clearSpot(); showSpotMarker(lat, lon);
-  var korea = kakaoOn() && inKorea(lat, lon), id = ++spotSeq;
+  // Korea: Kakao road view, address and nearby places (the Kakao web SDK is loaded under either Kakao map); abroad: Google
+  var korea = kk.ready && !!(window.kakao && kakao.maps && kakao.maps.services) && inKorea(lat, lon), id = ++spotSeq;
   var btn = function (act, ic, label) { return '<button class="spot-btn" data-act="' + act + '">' + icon(ic) + '<span>' + esc(label) + '</span></button>'; };
   ui.spot = { lat: lat, lon: lon, korea: korea, name: '' };
   openModal('<div class="spot-head"><div class="muted">' + esc(T('spotTitle')) + '</div><h2 id="spot-addr">' + esc(addrOf(lat, lon)) + '</h2></div>' +
@@ -1765,12 +1813,10 @@ function renderSheet() {
         h += '<button class="row" data-act="select" data-id="' + m.id + '">' + avHtml(m) + '<div class="grow"><div class="name">' + esc(dispName(m)) + '</div><div class="sub">' +
           esc(statusText(c, m)) + '</div></div>' + batteryHtml(m) + '</button>';
       });
-      if (c.members.length < 2) h += '<div class="muted" style="padding:4px 8px 2px">' + esc(T('onlyYou')) + '</div>';
       h += '<button class="btn wide" data-act="invite">' + icon('userplus', 'sm') + esc(T('inviteFamily')) + '</button>';
     }
   } else {
     h += '<button class="btn primary wide" data-act="add-place" style="margin-top:0">' + icon('plus', 'sm') + esc(T('addPlace')) + '</button>';
-    h += '<div class="muted" style="margin:10px 6px 4px">' + esc(T('placesHint')) + '</div>';
     if (!c.places.length) h += '<div class="empty">' + esc(T('noPlaces')) + '</div>';
     c.places.forEach(function (p) {
       var here = c.members.filter(function (m) { return m.atPlace === p.id; }).map(dispName);
@@ -1918,18 +1964,16 @@ function pageBody(p) {
         menuItem('globe', T('langUnits'), 'sub', (S.lang === 'auto' ? LANG_NAMES[LANG] : LANG_NAMES[S.lang]) + ' · ' + units(), ' data-page="lang"') +
         menuItem('sun', T('display'), 'sub', themeLabel(), ' data-page="display"') + menuItem('lock', T('privacy'), 'sub', null, ' data-page="privacy"') + '</div>';
       h += '<div class="section-title">' + esc(T('secInfo')) + '</div><div class="menu">' + menuItem('shield', T('phoneSos'), 'phone-sos') + menuItem('info', T('about'), 'sub', (upd.info && upd.info.newer ? T('updBadge') + ' · ' : '') + (upd.ver || VERSION), ' data-page="about"') + '</div>';
-      h += '<div class="muted" style="padding:4px 6px">' + esc(T('phoneSosHint')) + '</div>';
       break;
     }
     case 'loc': {
       var bs = N.bgState(), bon = S.bgTrack !== false;
       if (bs) {
-        h += '<div class="card">' + toggleRow(T('bgTrack'), S.sharing ? T('bgTrackSub') : T('bgSharingOff'), 'data-set="bgTrack"', bon);
-        if (bon && S.sharing) h += bs.always ? '<div class="muted" style="padding:8px 2px 0">' + esc(T('bgAlwaysOk')) + '</div>'
-          : '<div class="muted" style="padding:8px 2px">' + esc(T('bgAlwaysHint')) + '</div><button class="btn sm" data-act="bg-always">' + esc(T('bgAlwaysBtn')) + '</button>';
+        h += '<div class="card">' + toggleRow(T('bgTrack'), S.sharing ? '' : T('bgSharingOff'), 'data-set="bgTrack"', bon);
+        if (bon && S.sharing && !bs.always) h += '<button class="btn sm" data-act="bg-always" style="margin-top:8px">' + esc(T('bgAlwaysBtn')) + '</button>';
         h += '</div>';
       }
-      h += '<div class="card">' + toggleRow(T('driveDetect'), T('driveDetectSub', { s: fmtSpeed(R.DRIVE_KMH) }), 'data-set="driveDetect"', S.driveDetect) + '</div>';
+      h += '<div class="card">' + toggleRow(T('driveDetect'), '', 'data-set="driveDetect"', S.driveDetect) + '</div>';
       h += '<div class="btn-row"><button class="btn" data-act="perm">' + esc(T('permBtn')) + '</button><button class="btn" data-act="app-settings">' + esc(T('appSettingsBtn')) + '</button></div>';
       break;
     }
@@ -1942,7 +1986,6 @@ function pageBody(p) {
         opts.forEach(function (o) { if (Math.abs(o[0] - cur) < Math.abs(best - cur)) best = o[0]; });
         h += '<div class="section-title">' + esc(T('speedLimit')) + '</div>' + optList('speedLimit', opts, best);
       }
-      h += '<div class="muted" style="padding:4px 6px">' + esc(T('speedOffHint')) + '</div>';
       break;
     case 'map': {
       var info = N.tileInfo();
@@ -1954,9 +1997,9 @@ function pageBody(p) {
           '<div class="muted">' + esc(T('savedMapHint')) + '</div><button class="btn wide" data-act="clear-tiles">' + esc(T('clearSavedMap')) + '</button>';
       } else h += '<div class="muted">' + esc(T('savedMapHint')) + '<br>' + esc(T('savedMapApp')) + '</div>';
       h += '</div><div class="section-title">' + esc(T('mapStyle')) + '</div>' + optList('mapStyle', [['liberty', T('styleLiberty')], ['positron', T('stylePositron')], ['satellite', T('styleSatellite')], ['custom', T('styleCustom')]], styleName());
-      if (kn.avail) h += '<div class="card">' + toggleRow(T('nativeMap'), T('nativeMapSub'), 'data-set="nativeMap"', S.nativeMap) + '</div>';
+      if (kn.avail) h += '<div class="card">' + toggleRow(T('nativeMap'), '', 'data-set="nativeMap"', S.nativeMap) + '</div>';
       h += '<div class="section-title">' + esc(T('kakaoKey')) + '</div><div class="card"><div class="field" style="margin-top:0"><input type="text" id="kk-key" value="' + esc(S.kakaoKey || '') + '" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="' + esc(kakaoKey() ? T('kakaoBuiltIn') : 'JavaScript key') + '"></div>' +
-        '<div class="muted">' + esc(T('kakaoHint')) + '</div><div class="btn-row" style="margin-top:10px"><button class="btn primary" data-act="kk-save">' + esc(T('save')) + '</button></div></div>';
+        '<div class="btn-row" style="margin-top:10px"><button class="btn primary" data-act="kk-save">' + esc(T('save')) + '</button></div></div>';
       h += '<div class="section-title">' + esc(T('maptilerKey')) + '</div><div class="card"><div class="field" style="margin-top:0"><input type="text" id="mt-key" value="' + esc(S.maptilerKey || '') + '" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="API key"></div>' +
         '<div class="muted">' + esc(T('maptilerHint')) + '</div><div class="btn-row" style="margin-top:10px"><button class="btn primary" data-act="mt-save">' + esc(T('save')) + '</button></div></div>';
       if (S.mapStyle !== 'custom') break;
@@ -1973,7 +2016,7 @@ function pageBody(p) {
       break;
     case 'privacy':
       h += '<div class="section-title">' + esc(T('retention')) + '</div>' + optList('retention', [[1, T('days', { n: 1 })], [7, T('days', { n: 7 })], [30, T('days', { n: 30 })]], S.retention);
-      h += '<div class="muted" style="padding:4px 6px 12px">' + esc(T('retentionHint')) + '</div><button class="btn wide danger-text" data-act="reset">' + esc(T('resetData')) + '</button>';
+      h += '<button class="btn wide danger-text" data-act="reset" style="margin-top:12px">' + esc(T('resetData')) + '</button>';
       break;
     case 'about':
       if (hasNative) h += updCardHtml();
@@ -2320,7 +2363,7 @@ function updCardHtml() {
   h += '<div class="btn-row" style="margin-top:10px">' + (upd.info && upd.info.newer && upd.pct < 0 ? '<button class="btn primary" data-act="upd-install">' + esc(T('updInstall')) + '</button>' : '') +
     '<button class="btn" data-act="upd-check">' + esc(T('updCheck')) + '</button></div>';
   h += '<div class="field"><input type="text" id="upd-url" value="' + esc(S.updateUrl || '') + '" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="http://…/local/circling/"></div>' +
-    '<div class="muted">' + esc(T('updHint')) + '</div><div class="btn-row" style="margin-top:8px"><button class="btn" data-act="upd-save">' + esc(T('save')) + '</button></div></div>';
+    '<div class="btn-row" style="margin-top:8px"><button class="btn" data-act="upd-save">' + esc(T('save')) + '</button></div></div>';
   return h;
 }
 
@@ -2344,7 +2387,6 @@ if (S.seeded && !S.regated) { S.regated = true; S.circles.forEach(function (c) {
 if (S.seeded) importBg();
 if (S.bgTrack == null) S.bgTrack = true;
 syncBg();
-if (hasNative && !S.bgIntro && N.bgState()) { S.bgIntro = true; save(); setTimeout(function () { toast(T('bgIntro')); }, 2500); }
 resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); initMap(); renderAll();
 requestAnimationFrame(loop);
 setTimeout(function () { upd.check(true); }, 4000);

@@ -78,6 +78,8 @@ class NativeMap {
 
     void hide() { view.setVisibility(View.GONE); }
 
+    boolean isReady() { return km != null && ov != null; }
+
     /** Pins, circles, route and camera tracking (see NativeOverlays). */
     void sync(String json) { if (ov != null) ov.apply(json); }
 

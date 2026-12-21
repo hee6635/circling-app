@@ -67,6 +67,8 @@ public class MainActivity extends Activity {
     private PassThroughWebView web;
     /** Native Kakao map under the page (null when the app was built without a native key). */
     private NativeMap nmap;
+    private GlobeMap globe;          // MapLibre Native, outside Korea
+    private String prov = "kakao";   // which native map the page is using
     private Updater updater;
     private LocationManager lm;
     private TileCache tiles;
@@ -107,6 +109,10 @@ public class MainActivity extends Activity {
                 root.addView(nmap.view, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
             } catch (Throwable t) { nmap = null; }
         }
+        try {
+            globe = new GlobeMap(this, this::js);
+            root.addView(globe.view, 0, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        } catch (Throwable t) { globe = null; }
         root.addView(web, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
         WebSettings s = web.getSettings();
@@ -184,6 +190,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (nmap != null) nmap.resume();
+        if (globe != null) globe.resume();
         LocationService.appVisible = true;
         LocationService.start(this);
         startLocation();
@@ -194,6 +201,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (nmap != null) nmap.pause();
+        if (globe != null) globe.pause();
         LocationService.appVisible = false;
         stopLocation();
         js("App.onPause&&App.onPause()");
@@ -206,6 +214,7 @@ public class MainActivity extends Activity {
             try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(netCb); } catch (Exception ignored) { }
         }
         if (nmap != null) nmap.finish();
+        if (globe != null) globe.finish();
         if (web != null) web.destroy();
         super.onDestroy();
     }
@@ -401,34 +410,58 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void installUpdate(String base) { if (updater != null && base != null && base.matches("https?://.+/")) main.post(() -> updater.install(base)); }
 
-        // ---- native Kakao map (under the page)
+        // ---- native maps under the page: Kakao in Korea, MapLibre (globe) everywhere else
         @JavascriptInterface
-        public boolean nativeMapAvailable() { return nmap != null; }
+        public boolean nativeMapAvailable() { return nmap != null || globe != null; }
 
         @JavascriptInterface
-        public void nativeMapShow(double lat, double lon, int level) {
-            main.post(() -> { if (nmap == null) return; nmap.show(lat, lon, level); web.setPassThrough(true); });
+        public boolean nativeKakaoAvailable() { return nmap != null; }
+
+        @JavascriptInterface
+        public boolean nativeGlobeAvailable() { return globe != null; }
+
+        /** level: Kakao level in Korea, MapLibre zoom (fractional) abroad. p: "kakao" or "globe". */
+        @JavascriptInterface
+        public void nativeMapShow(double lat, double lon, double level, String p) {
+            main.post(() -> {
+                boolean g = "globe".equals(p);
+                if (g ? globe == null : nmap == null) return;
+                boolean changed = !prov.equals(g ? "globe" : "kakao");
+                prov = g ? "globe" : "kakao";
+                if (g) { if (nmap != null) nmap.hide(); globe.show(lat, lon, level); }
+                else { if (globe != null) globe.hide(); nmap.show(lat, lon, (int) Math.round(level)); }
+                web.setPassThrough(true);
+                // a map that was already up keeps its old overlays: tell the page to send them again
+                if (changed && (g ? globe.ready() : nmap.isReady())) js("App.onNativeReady&&App.onNativeReady()");
+            });
         }
 
         @JavascriptInterface
         public void nativeMapHide() {
-            main.post(() -> { web.setPassThrough(false); if (nmap != null) nmap.hide(); });
+            main.post(() -> { web.setPassThrough(false); if (nmap != null) nmap.hide(); if (globe != null) globe.hide(); });
         }
 
         @JavascriptInterface
-        public void nativeMapMove(double lat, double lon, int level, int ms) {
-            main.post(() -> { if (nmap != null) nmap.move(lat, lon, level, ms); });
+        public void nativeMapMove(double lat, double lon, double level, int ms) {
+            main.post(() -> {
+                if ("globe".equals(prov)) { if (globe != null) globe.move(lat, lon, level, ms); }
+                else if (nmap != null) nmap.move(lat, lon, (int) Math.round(level), ms);
+            });
         }
 
         @JavascriptInterface
         public void nativeMapPadding(float topCss, float bottomCss) {
             float d = getResources().getDisplayMetrics().density;
-            main.post(() -> { if (nmap != null) nmap.padding(Math.round(topCss * d), Math.round(bottomCss * d)); });
+            int t = Math.round(topCss * d), b = Math.round(bottomCss * d);
+            main.post(() -> { if (nmap != null) nmap.padding(t, b); if (globe != null) globe.padding(t, b); });
         }
 
         @JavascriptInterface
         public void nativeMapSync(String json) {
-            main.post(() -> { if (nmap != null) nmap.sync(json); });
+            main.post(() -> {
+                if ("globe".equals(prov)) { if (globe != null) globe.sync(json); }
+                else if (nmap != null) nmap.sync(json);
+            });
         }
 
         @JavascriptInterface
@@ -436,6 +469,11 @@ public class MainActivity extends Activity {
             main.post(() -> { if (nmap != null) nmap.setType(type); });
         }
 
+        /** The MapLibre style (same JSON the web map uses: colours, label language). */
+        @JavascriptInterface
+        public void nativeGlobeStyle(String json) {
+            main.post(() -> { if (globe != null) globe.setStyleJson(json); });
+        }
         /** The page's UI boxes in CSS px, [[left, top, right, bottom], ...]; full = a page or pop-up covers the map. */
         @JavascriptInterface
         public void setHitAreas(String json, boolean full) {
