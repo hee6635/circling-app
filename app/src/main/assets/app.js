@@ -542,6 +542,66 @@ function regate(H) {
   var n = H.length - out.length; H.length = 0; out.forEach(function (h) { H.push(h); }); return n;
 }
 function syncBg() { N.bgSet(S.sharing && S.bgTrack !== false); }
+/** Where a saved trip began and ended: from its own path (an address found later replaces the rough one). */
+function tripEnds(c, tr) {
+  var P = tr.path;
+  if (!P || !P.length) return { from: tr.from, to: tr.to };
+  function lbl(p) { var at = placeAt(p[0], p[1], c.places); return at ? placeById(c, at).name : addrOf(p[0], p[1]); }
+  return { from: lbl(P[0]), to: lbl(P[P.length - 1]) };
+}
+/** Older versions ended a trip when the app woke up (hours later): end it where it arrived instead. */
+function repairTrips(m) {
+  var H = m.history || [], n = 0;
+  m.trips.forEach(function (tr) {
+    var d = tr.end - tr.start, P = tr.path || [];
+    if (d < 2 * 3600 || tr.dist / d * 3.6 >= 3 || !P.length) return;
+    var z = P[P.length - 1], end = 0;
+    for (var i = 0; i < H.length; i++) { var h = H[i]; if (h[0] > tr.start && h[0] <= tr.end && dist(h[1], h[2], z[0], z[1]) < 120) { end = h[0]; break; } }
+    tr.end = end || Math.round(tr.start + Math.max(60, tr.dist / 8)); n++;
+  });
+  return n;
+}
+/**
+ * One person's stays and moves, rebuilt from the saved route (with what the phone recorded in the background):
+ * moves are the saved trips plus the walks and drives found in the route; everything between them is a stay,
+ * one per spot (a stay starts where a move ended and lasts until the next move begins). Newest last.
+ */
+var dayCache = {};
+function timeline(c, m) {
+  var t = now(), H = m.history || [], lh = H[H.length - 1], dp = dispPos(m), live = m.isMe && S.myTrip;
+  var key = [H.length, lh && lh[0], m.trips.length, dp[0].toFixed(4), dp[1].toFixed(4), live ? live.start : '', c.places.length, Math.floor(t / 60)].join('|');
+  var ck = dayCache[c.id + m.id]; if (ck && ck.key === key) return ck.val;
+  var moves = m.trips.map(function (tr) { var e = tripEnds(c, tr); return { kind: 'move', start: tr.start, end: tr.end, dist: tr.dist, from: e.from, to: e.to, car: true }; })
+    .concat(histMoves(c, m).map(function (r) { return { kind: 'move', start: r.start, end: r.end, dist: r.dist, from: r.from, to: r.to, car: r.car }; }));
+  if (live) moves.push({ kind: 'move', start: live.start, end: t, dist: live.dist, from: live.from, to: '', car: true, live: true });
+  moves.sort(function (a, b) { return a.start - b.start; });
+  function inMove(ts) { for (var i = 0; i < moves.length; i++) if (ts > moves[i].start && ts < moves[i].end) return true; return false; }
+  function moveBetween(a, b) { for (var i = 0; i < moves.length; i++) if (moves[i].start >= a && moves[i].start < b) return true; return false; }
+  var pts = H.slice();
+  if (!lh || dist(lh[1], lh[2], dp[0], dp[1]) > 60) pts.push([t, dp[0], dp[1], 0]);
+  var stays = [], cur = null;
+  pts.forEach(function (p) {
+    if (inMove(p[0]) || (live && p[0] >= live.start)) { cur = null; return; }
+    if (cur && !moveBetween(cur.last, p[0]) && dist(cur.lat, cur.lon, p[1], p[2]) <= 250) { cur.last = p[0]; return; }
+    cur = { kind: 'stay', start: p[0], last: p[0], lat: p[1], lon: p[2] }; stays.push(cur);
+  });
+  // each stay lasts until whatever comes next (the next move, or the next spot seen after the app was closed)
+  stays.forEach(function (s, i) {
+    var next = Infinity;
+    moves.forEach(function (mv) { if (mv.start >= s.last && mv.start < next) next = mv.start; });
+    if (stays[i + 1] && stays[i + 1].start < next) next = stays[i + 1].start;
+    s.end = next === Infinity ? null : next;
+    var prevMove = null; moves.forEach(function (mv) { if (mv.end <= s.start + 1 && (!prevMove || mv.end > prevMove.end)) prevMove = mv; });
+    if (prevMove && s.start - prevMove.end < 900) s.start = prevMove.end;   // arrived when the move ended
+    var at = placeAt(s.lat, s.lon, c.places); s.label = at ? placeById(c, at).name : addrOf(s.lat, s.lon);
+  });
+  var all = stays.filter(function (s) { return s.end == null || s.end - s.start >= 180; }).concat(moves);
+  all.sort(function (a, b) { return a.start - b.start || (a.kind === 'stay' ? 1 : -1); });
+  dayCache[c.id + m.id] = { key: key, val: all };
+  return all;
+}
+/** When the stay someone is in right now began (null while moving). */
+function stayStart(c, m) { var l = timeline(c, m), x = l[l.length - 1]; return x && x.kind === 'stay' && x.end == null ? x.start : null; }
 function moveAt(c, m, t) { var l = histMoves(c, m); for (var i = 0; i < l.length; i++) if (l[i].start === t) return l[i]; return null; }
 window.App = window.App || {};
 App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
@@ -580,7 +640,7 @@ App.onGps = function (lat, lon, acc, speed, alt, timeMs, provider) {
 App.onBattery = function (pct, charging) { S.phoneBattery = pct; S.phoneCharging = !!charging; };
 App.onPermission = function (ok) { permissionOk = !!ok; updateChips(); };
 App.onProviderOff = function () { updateChips(); };
-App.onResume = function () { importBg(); tick(); upd.check(false); var cp = currentPage(); if (cp && cp.name === 'loc') renderPage(); };
+App.onResume = function () { importBg(); staleTrip(now()); tick(); upd.check(false); var cp = currentPage(); if (cp && cp.name === 'loc') renderPage(); };
 App.onBgState = function () { var cp = currentPage(); if (cp && cp.name === 'loc') renderPage(); };
 App.onPause = function () { save(); };
 App.onNetwork = function (on) {
@@ -609,6 +669,7 @@ function myDriving(kmh, accel, prev, t) {
   if (!S.myTrip && drvCount >= 2) {
     S.myTrip = { start: t, end: t, from: m0 ? whereLabel(c0, m0) : '', to: '', dist: 0, top: 0, path: [[g.lat, g.lon]], speedSent: false };
   }
+  staleTrip(t);
   var tr = S.myTrip; if (!tr) return;
   if (prev) tr.dist += dist(prev.lat, prev.lon, g.lat, g.lon);
   tr.top = Math.max(tr.top, kmh);
@@ -616,16 +677,19 @@ function myDriving(kmh, accel, prev, t) {
   if (tr.path.length < 4000 && (!lp || dist(lp[0], lp[1], g.lat, g.lon) > 10)) tr.path.push([g.lat, g.lon]);
   if (m0 && S.notif.brake && accel <= -R.HARD_BRAKE_MS2 && prev && prev.speed * 3.6 >= R.DRIVE_KMH) pushEvent(c0, 'brake', m0.id, T('evBrake', { who: who(m0) }), true);
   if (m0 && S.notif.speed && kmh >= speedLimitKmh() && !tr.speedSent) { tr.speedSent = true; pushEvent(c0, 'speed', m0.id, T('evSpeed', { who: who(m0), s: fmtSpeed(kmh) }), true); }
-  if (kmh < R.STOP_KMH) { if (stopSince == null) stopSince = t; if (t - stopSince >= R.TRIP_END_S) endMyTrip(t); }
-  else stopSince = null;
+  if (kmh < R.STOP_KMH) { if (stopSince == null) stopSince = t; if (t - stopSince >= R.TRIP_END_S) endMyTrip(stopSince); }
+  else { stopSince = null; tr.end = t; }
 }
+/** A trip left open while the app slept ends where it last moved, not when the app wakes up. */
+function staleTrip(t) { var tr = S.myTrip; if (tr && t - Math.max(tr.end || tr.start, tr.start) > R.TRIP_END_S + 60) endMyTrip(Math.max(tr.end || tr.start, tr.start)); }
 function endMyTrip(t) {
   var tr = S.myTrip; if (!tr) return; S.myTrip = null; stopSince = null; drvCount = 0;
   if (tr.dist < R.TRIP_MIN_M) return;
   S.circles.forEach(function (c) {
     var m = me(c); if (!m) return;
-    var copy = JSON.parse(JSON.stringify(tr)); copy.end = t;
-    var at = placeAt(m.lat, m.lon, c.places); copy.to = at ? placeById(c, at).name : addrOf(m.lat, m.lon);
+    var copy = JSON.parse(JSON.stringify(tr)); copy.end = Math.max(tr.start + 60, t);
+    var z = tr.path[tr.path.length - 1] || [m.lat, m.lon];
+    var at = placeAt(z[0], z[1], c.places); copy.to = at ? placeById(c, at).name : addrOf(z[0], z[1]);
     if (!copy.from) copy.from = T('unknownPlace');
     m.trips.push(copy); if (m.trips.length > 500) m.trips.shift();
   });
@@ -1020,7 +1084,7 @@ function pinStatus(m) {
   if (m.mode === 'fly') return { icon: 'plane', label: T('flyingLbl'), value: fmtSpeed(kmh) };
   if (m.mode === 'drive') return { icon: 'car', label: T('drivingLbl'), value: fmtSpeed(kmh) };
   if (m.mode === 'walk') return { icon: 'walk', label: '', value: T(kmh >= 10 ? 'movingLbl' : 'walkingLbl') };
-  var st = m.stops[m.stops.length - 1], from = st && st.end == null ? st.start : m.since;
+  var from = stayStart(c, m) || m.since;
   return { icon: 'pin', label: T('stayedFor'), value: dur(Math.max(60, t - from)) };
 }
 var iconImgs = {}, iconGen = 0;
@@ -1791,7 +1855,7 @@ function statusText(c, m) {
   if (m.mode === 'fly') return T('flyingNow');
   if (m.mode === 'drive' && kmh >= R.DRIVE_KMH) return T('drivingNow', { s: fmtSpeed(kmh) });
   if (m.mode !== 'stay') return T('movingNear', { w: whereLabel(c, m) });
-  return T('sinceT', { w: whereLabel(c, m), t: clock(m.since) });
+  return T('sinceT', { w: whereLabel(c, m), t: clock(stayStart(c, m) || m.since) });
 }
 function avHtml(m, cls) {
   var drv = m.mode === 'drive' ? '<span class="drv">' + icon('car') + '</span>' : '';
@@ -1838,11 +1902,15 @@ function memberDetailHtml(c, m) {
   h += '<button class="btn sm" data-act="trail">' + icon('route', 'sm') + esc(map.trail ? T('hideTrail') : T('showTrail')) + '</button>';
   if (!m.isMe) h += '<button class="btn sm" data-act="navigate" data-id="' + m.id + '">' + icon('nav', 'sm') + esc(T('directions')) + '</button>';
   h += '</div><div class="section-title">' + esc(T('todayLog')) + '</div>';
-  var items = [];
-  m.stops.forEach(function (s) { items.push({ t: s.start, cls: '', a: stopLabel(c, s), b: s.end ? clock(s.start) + ' – ' + clock(s.end) + ' · ' + dur(s.end - s.start) : T('sinceNow', { t: clock(s.start), d: dur(t - s.start) }) }); });
-  m.trips.forEach(function (tr) { items.push({ t: tr.start, cls: 'drive', a: tr.from + ' → ' + tr.to, b: clock(tr.start) + ' · ' + fmtDist(tr.dist) + ' · ' + dur(tr.end - tr.start) }); });
-  if (m.isMe && S.myTrip) items.push({ t: S.myTrip.start, cls: 'drive', a: S.myTrip.from + ' →', b: T('tripLive') + ' · ' + fmtDist(S.myTrip.dist) });
-  items.sort(function (a, b) { return b.t - a.t; });
+  var d0 = new Date(); d0.setHours(0, 0, 0, 0);
+  var today = d0.getTime() / 1000, items = [];
+  timeline(c, m).forEach(function (x) {
+    if ((x.end == null ? t : x.end) < today) return;   // only what touches today
+    if (x.kind === 'stay') items.push({ t: x.start, cls: '', a: x.label, b: x.end != null ? clock(x.start) + ' – ' + clock(x.end) + ' · ' + dur(x.end - x.start) : T('sinceNow', { t: clock(x.start), d: dur(t - x.start) }) });
+    else if (x.live) items.push({ t: x.start, cls: 'drive', a: x.from + ' →', b: T('tripLive') + ' · ' + fmtDist(x.dist) });
+    else items.push({ t: x.start, cls: x.car ? 'drive' : '', a: x.from + ' → ' + x.to, b: clock(x.start) + ' · ' + T(x.car ? 'carLbl' : 'walkLbl') + ' · ' + fmtDist(x.dist) + ' · ' + dur(x.end - x.start) });
+  });
+  items.reverse();
   h += '<div class="timeline">' + (items.length ? items.slice(0, 40).map(function (i) { return '<div class="tl-item ' + i.cls + '"><div class="a">' + esc(i.a) + '</div><div class="muted">' + esc(i.b) + '</div></div>'; }).join('') : '<div class="muted">' + esc(T('noRecords')) + '</div>') + '</div>';
   return h;
 }
@@ -1940,7 +2008,7 @@ function pageBody(p) {
         var live = x.i === -1, hm = x.i === -2, end = live ? t : x.tr.end, key = hm ? ' data-h="' + x.tr.start + '"' : '';
         var kind = hm ? (x.tr.car ? T('carLbl') : T('walkLbl')) : T('carLbl');
         h += '<button class="trip-card" ' + (live ? '' : 'data-act="trip" data-m="' + x.m.id + '" data-i="' + x.i + '"' + key) + '><canvas class="thumb" data-m="' + x.m.id + '" data-i="' + x.i + '"' + key + '></canvas>' +
-          '<div class="grow"><div class="name">' + esc(x.tr.from) + ' → ' + esc(live ? '…' : x.tr.to) + '</div><div class="sub">' + esc(fmt('time').format(new Date(x.tr.start * 1000))) + ' · ' + esc(kind) + ' · ' + fmtDist(x.tr.dist) + ' · ' + esc(dur(end - x.tr.start)) + '</div>' +
+          '<div class="grow"><div class="name">' + esc(x.i >= 0 ? tripEnds(c, x.tr).from : x.tr.from) + ' → ' + esc(live ? '…' : x.i >= 0 ? tripEnds(c, x.tr).to : x.tr.to) + '</div><div class="sub">' + esc(fmt('time').format(new Date(x.tr.start * 1000))) + ' · ' + esc(kind) + ' · ' + fmtDist(x.tr.dist) + ' · ' + esc(dur(end - x.tr.start)) + '</div>' +
           (live ? '<div style="margin-top:6px"><span class="chip">' + esc(T('tripLive')) + '</span></div>' : '') + '</div>' + avHtml(x.m, 'sm') + '</button>';
       });
       break;
@@ -1948,7 +2016,8 @@ function pageBody(p) {
     case 'trip': {
       var m = memberById(c, p.arg.m), tr = m && (p.arg.h != null ? moveAt(c, m, p.arg.h) : m.trips[p.arg.i]);
       if (!tr) return '<div class="empty">' + esc(T('tripNotFound')) + '</div>';
-      h += '<div class="card"><div class="name" style="font-size:18px">' + esc(tr.from) + ' → ' + esc(tr.to) + '</div><div class="muted">' + esc(clock(tr.start)) + ' – ' + esc(clock(tr.end)) + '</div>' +
+      var te = p.arg.h != null ? tr : tripEnds(c, tr);
+      h += '<div class="card"><div class="name" style="font-size:18px">' + esc(te.from) + ' → ' + esc(te.to) + '</div><div class="muted">' + esc(clock(tr.start)) + ' – ' + esc(clock(tr.end)) + '</div>' +
         '<canvas class="big" id="trip-canvas"></canvas><div class="stat-grid"><div class="stat"><b>' + fmtDist(tr.dist) + '</b><span>' + esc(T('distance')) + '</span></div><div class="stat"><b>' +
         esc(dur(tr.end - tr.start)) + '</b><span>' + esc(T('duration')) + '</span></div><div class="stat"><b>' + fmtSpeed(tr.top) + '</b><span>' + esc(T('topSpeed')) + '</span></div></div></div>';
       break;
@@ -2385,6 +2454,7 @@ document.addEventListener('visibilitychange', function () { if (document.hidden)
 if (S.seeded) S.circles.forEach(function (c) { var mm = me(c); if (mm && mm.history) despike(mm.history); });
 if (S.seeded && !S.regated) { S.regated = true; S.circles.forEach(function (c) { var mm = me(c); if (mm && mm.history) regate(mm.history); }); save(); }
 if (S.seeded) importBg();
+if (S.seeded && !S.tripsFixed) { S.tripsFixed = true; S.circles.forEach(function (c) { c.members.forEach(repairTrips); }); staleTrip(now()); save(); }
 if (S.bgTrack == null) S.bgTrack = true;
 syncBg();
 resize(); setSheetH(sheetStops()[ui.sheet]); sheetSettled(); initMap(); renderAll();
